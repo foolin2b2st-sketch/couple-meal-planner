@@ -646,8 +646,12 @@ export default function CoupleMealPlanner() {
           const res = await fetch(
             `/api/nearby-stores?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`,
           );
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error ?? "取得できなかったよ");
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok)
+            throw new Error(
+              data.error ??
+                "お店の検索に失敗したよ。少し待ってからもう一度試してね",
+            );
           setNearby(
             (data.stores ?? []).map((s: Supermarket & { osm_id: string }) => ({
               ...s,
@@ -661,9 +665,15 @@ export default function CoupleMealPlanner() {
           setLocating(false);
         }
       },
-      () => {
+      (err) => {
         setLocating(false);
-        showToast("位置情報を許可してね");
+        showToast(
+          err.code === err.PERMISSION_DENIED
+            ? "位置情報が許可されてないよ。iPhoneの設定で許可してね"
+            : err.code === err.TIMEOUT
+              ? "位置情報の取得に時間がかかってるよ。もう一度試してね"
+              : "今いる場所が分からなかったよ。もう一度試してね",
+        );
       },
       { timeout: 10000 },
     );
