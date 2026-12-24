@@ -19,7 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import { isDemoMode, supabase } from "@/lib/supabase";
-import { SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
+import { CATEGORY_IMAGES, SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
 import {
   cookpadSearchUrl,
   formatDate,
@@ -231,7 +231,15 @@ export default function CoupleMealPlanner() {
   const allRecipes = useMemo(() => {
     const byTitle = new Map<string, Recipe>();
     for (const r of SEED_RECIPES) byTitle.set(r.title, r);
-    for (const r of dbRecipes) byTitle.set(r.title, { ...r, items: r.items ?? [], steps: r.steps ?? [] });
+    for (const r of dbRecipes) {
+      const seed = byTitle.get(r.title);
+      byTitle.set(r.title, {
+        ...r,
+        items: r.items ?? [],
+        steps: r.steps ?? [],
+        image_url: r.image_url || seed?.image_url || null,
+      });
+    }
     return [...byTitle.values()];
   }, [dbRecipes]);
 
@@ -308,6 +316,7 @@ export default function CoupleMealPlanner() {
             items: recipe.items,
             steps: recipe.steps,
             emoji: recipe.emoji ?? "🍽️",
+            image_url: recipe.image_url ?? null,
             servings: recipe.servings ?? 2,
             source_url: recipe.source_url,
             source_name: recipe.source_name,
@@ -823,18 +832,19 @@ export default function CoupleMealPlanner() {
         className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm"
       >
         <div className="flex items-start gap-3">
-          {recipe.image_url ? (
-            // eslint-disable-next-line @next/next/no-img-element
+          <div className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl bg-gradient-to-br from-amber-100 to-rose-100 text-3xl">
+            {recipe.emoji ?? "🍽️"}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={recipe.image_url}
+              src={recipe.image_url || CATEGORY_IMAGES[recipe.category] || CATEGORY_IMAGES["リンク"]}
               alt=""
-              className="h-16 w-16 shrink-0 rounded-2xl object-cover"
+              loading="lazy"
+              className="absolute inset-0 h-full w-full object-cover"
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
             />
-          ) : (
-            <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-100 to-rose-100 text-3xl">
-              {recipe.emoji ?? "🍽️"}
-            </div>
-          )}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
               <h3 className="font-bold leading-snug text-stone-800">{recipe.title}</h3>
