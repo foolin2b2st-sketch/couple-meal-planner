@@ -16,7 +16,6 @@ import {
   Shuffle,
   Sparkles,
   Store,
-  Users,
 } from "lucide-react";
 import { isDemoMode, supabase } from "@/lib/supabase";
 import { CATEGORY_IMAGES, SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
@@ -1019,32 +1018,43 @@ export default function CoupleMealPlanner() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 pb-28 text-stone-800">
       <div className="mx-auto max-w-md">
-        <header className="sticky top-0 z-10 bg-emerald-600 px-4 py-4 text-white shadow">
-          <div className="flex items-center justify-between">
-            <h1 className="flex items-center gap-2 text-lg font-bold">
-              <ChefHat className="h-6 w-6" /> ふたりごはんプランナー
+        <header className="sticky top-0 z-10 bg-emerald-600 px-3 py-2 text-white shadow">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-base font-bold leading-none">
+              <ChefHat className="h-5 w-5 shrink-0" />
+              ふたりごはんプランナー
             </h1>
-            <span className="flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-1 text-xs">
-              <Users className="h-3.5 w-3.5" />
-              {isDemoMode ? "デモモード" : "リアルタイム同期中"}
+            <span
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] leading-none"
+              title={isDemoMode ? "デモモード" : "リアルタイム同期中"}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${isDemoMode ? "bg-amber-300" : "bg-emerald-300"}`}
+              />
+              {isDemoMode ? "デモ" : "同期中"}
             </span>
           </div>
           <button
             onClick={() => setTab("super")}
-            className="mt-2 flex w-full items-center gap-2 rounded-lg bg-emerald-700/60 px-3 py-1.5 text-left text-sm"
+            className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg bg-emerald-700/60 px-2.5 py-1 text-left text-xs leading-none"
           >
-            <Store className="h-4 w-4 shrink-0" />
-            <span className="truncate">
-              基準スーパー：<span className="font-semibold underline">{selectedStore?.name ?? "未選択"}</span>
-              （タップで変更）
+            <Store className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              基準スーパー：
+              <span className="font-semibold underline">{selectedStore?.name ?? "未選択"}</span>
             </span>
+            <span className="shrink-0 text-[11px] text-emerald-100">変更 ›</span>
           </button>
           {isDemoMode && (
-            <p className="mt-2 text-[11px] text-emerald-100">
+            <p className="mt-1 text-[10px] leading-tight text-emerald-100">
               Supabase未接続のため、この端末だけに保存されるデモ表示だよ
             </p>
           )}
-          {notice && <p className="mt-2 rounded-lg bg-rose-500/90 px-3 py-2 text-xs">{notice}</p>}
+          {notice && (
+            <p className="mt-1.5 rounded-lg bg-rose-500/90 px-2.5 py-1.5 text-[11px] leading-snug">
+              {notice}
+            </p>
+          )}
         </header>
 
         <main className="space-y-4 p-4">
