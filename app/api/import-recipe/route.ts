@@ -21,6 +21,8 @@ function isPrivateHost(hostname: string): boolean {
 
 function decodeEntities(s: string): string {
   return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -101,13 +103,49 @@ export async function POST(req: NextRequest) {
       (d) => host === d || host.endsWith(`.${d}`),
     );
 
-  // SNSはスクレイピングせずリンクカードとして返す（材料は手入力）
+  // SNSは材料を取り込まずリンクカードとして返す（材料は手入力）。
+  // ただしリンクプレビュー用に og:image / og:title だけは取りに行く
+  // （クローラー向けUAでないと返らないことが多い。取れなければ画像なしで保存）。
   if (isSocial) {
+    let ogTitle: string | null = null;
+    let ogImage: string | null = null;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: "follow",
+        headers: {
+          "user-agent":
+            "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+        },
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        const html = new TextDecoder("utf-8", { fatal: false }).decode(
+          buf.slice(0, 1_500_000),
+        );
+        ogTitle = metaContent(html, "og:title");
+        // ログイン画面に飛ばされたときのタイトルは料理名として使わない
+        if (ogTitle && /log ?in|ログイン/i.test(ogTitle)) ogTitle = null;
+        ogImage = metaContent(html, "og:image") ?? metaContent(html, "twitter:image");
+        if (ogImage) {
+          try {
+            ogImage = new URL(ogImage, parsed).toString();
+          } catch {
+            ogImage = null;
+          }
+        }
+      }
+    } catch {
+      // プレビューが取れなくてもリンクカードとしては保存できる
+    }
     return NextResponse.json({
-      title: isInstagram ? "Instagramのレシピ" : "SNSのレシピ",
+      title: ogTitle?.trim() || (isInstagram ? "Instagramのレシピ" : "SNSのレシピ"),
       source_name: host,
       source_url: parsed.toString(),
-      image_url: null,
+      image_url: ogImage,
       cook_time: 20,
       servings: 2,
       ingredient_lines: [],
@@ -145,7 +183,14 @@ export async function POST(req: NextRequest) {
 
   const recipe = findRecipeJsonLd(html);
   const ogTitle = metaContent(html, "og:title");
-  const ogImage = metaContent(html, "og:image");
+  let ogImage = metaContent(html, "og:image") ?? metaContent(html, "twitter:image");
+  if (ogImage) {
+    try {
+      ogImage = new URL(ogImage, parsed).toString();
+    } catch {
+      ogImage = null;
+    }
+  }
   const titleTag = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
 
   if (recipe) {
