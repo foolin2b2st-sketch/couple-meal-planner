@@ -41,7 +41,6 @@ import type {
 } from "@/lib/types";
 
 type Tab = "candidates" | "plan" | "favorites" | "shop" | "super";
-const ASSIGNEES = ["りんこ担当", "彼担当", "ふたりで"];
 const CATEGORIES = ["すべて", "和食", "中華", "洋食", "リンク"];
 const uid = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -180,6 +179,11 @@ export default function CoupleMealPlanner() {
   const [shuffleSeed, setShuffleSeed] = useState(0);
   const [draftPlan, setDraftPlan] = useState<Recipe[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // 「この日だけ入れ替え」で自分で選ぶための画面
+  const [swapIndex, setSwapIndex] = useState<number | null>(null);
+  const [swapQuery, setSwapQuery] = useState("");
+  const [swapCategory, setSwapCategory] = useState("すべて");
+  const [swapFavOnly, setSwapFavOnly] = useState(false);
 
   const [linkUrl, setLinkUrl] = useState("");
   const [linkDraft, setLinkDraft] = useState<{
@@ -548,13 +552,65 @@ export default function CoupleMealPlanner() {
     setDraftPlan(picked);
   };
 
-  const swapDay = (index: number) => {
-    const pool = candidates.map((c) => c.recipe).filter(
-      (r) => !draftPlan.some((p, i) => i !== index && p.title === r.title),
+  // 入れ替え候補は候補タブの絞り込み（ジャンル・時間・お気に入り）に引きずられない。
+  // 全レシピ（基本＋お気に入り＋リンク追加）から、予算内を先に・お気に入りを優先して並べる。
+  // 予算オーバーも隠さず「予算オーバー」表示で出す。
+  const swapOptions = useMemo(() => {
+    if (swapIndex === null) return [];
+    const q = swapQuery.trim();
+    const isFav = (r: Recipe) =>
+      favorites.includes(r.id) || favorites.includes(`seed:${r.title}`);
+    return allRecipes
+      .filter((r) => swapCategory === "すべて" || r.category === swapCategory)
+      .filter((r) => !swapFavOnly || isFav(r))
+      .filter(
+        (r) =>
+          !q ||
+          r.title.includes(q) ||
+          r.category.includes(q) ||
+          r.items.some((item) => item.name.includes(q)),
+      )
+      .map((r) => ({ recipe: r, cost: costOf(r), fav: isFav(r) }))
+      .sort((a, b) => {
+        // 材料未入力（作りたいリスト）は最後
+        const aNoItems = a.recipe.items.length === 0 ? 1 : 0;
+        const bNoItems = b.recipe.items.length === 0 ? 1 : 0;
+        if (aNoItems !== bNoItems) return aNoItems - bNoItems;
+        if (a.fav !== b.fav) return a.fav ? -1 : 1;
+        const aIn = a.cost.total <= perDayBudget ? 0 : 1;
+        const bIn = b.cost.total <= perDayBudget ? 0 : 1;
+        if (aIn !== bIn) return aIn - bIn;
+        return a.cost.total - b.cost.total;
+      });
+  }, [swapIndex, swapQuery, swapCategory, swapFavOnly, allRecipes, favorites, costOf, perDayBudget]);
+
+  const openSwap = (index: number) => {
+    setSwapQuery("");
+    setSwapCategory("すべて");
+    setSwapFavOnly(false);
+    setSwapIndex(index);
+  };
+
+  const pickForDay = (recipe: Recipe) => {
+    if (swapIndex === null) return;
+    setDraftPlan((prev) => prev.map((r, i) => (i === swapIndex ? recipe : r)));
+    setSwapIndex(null);
+    showToast(`${swapIndex + 1}日目を「${recipe.title}」にしたよ`);
+  };
+
+  /** おまかせ入れ替え: 全レシピからランダムに（予算内を優先、他の日・今の料理は除く） */
+  const randomSwapDay = (index: number) => {
+    const current = draftPlan[index];
+    const pool = allRecipes.filter(
+      (r) =>
+        r.items.length > 0 &&
+        r.title !== current?.title &&
+        !draftPlan.some((p, i) => i !== index && p.title === r.title),
     );
     if (!pool.length) return;
-    const current = draftPlan[index];
-    const next = pool.find((r) => r.title !== current?.title) ?? pool[0];
+    const inBudget = pool.filter((r) => costOf(r).total <= perDayBudget);
+    const from = inBudget.length ? inBudget : pool;
+    const next = from[Math.floor(Math.random() * from.length)];
     setDraftPlan((prev) => prev.map((r, i) => (i === index ? next : r)));
   };
 
@@ -612,7 +668,7 @@ export default function CoupleMealPlanner() {
             id: uid(),
             day_label: `${i + 1}日目`,
             recipe_id: id,
-            assignee: ASSIGNEES[i % 2],
+            assignee: "ふたりで",
             sort_order: i,
           });
         }
@@ -632,7 +688,7 @@ export default function CoupleMealPlanner() {
         recipeIds.map((recipe_id, i) => ({
           day_label: `${i + 1}日目`,
           recipe_id,
-          assignee: ASSIGNEES[i % 2],
+          assignee: "ふたりで",
           sort_order: i,
         })),
       );
@@ -677,7 +733,7 @@ export default function CoupleMealPlanner() {
   const copyForLine = async () => {
     const planLines = plans.map((p) => {
       const rec = allRecipes.find((r) => r.id === p.recipe_id);
-      return `・${p.day_label}：${rec?.title ?? "未定"}（${p.assignee}）`;
+      return `・${p.day_label}：${rec?.title ?? "未定"}`;
     });
     const shopLines = shopping
       .filter((i) => !i.checked)
@@ -1524,14 +1580,22 @@ export default function CoupleMealPlanner() {
                 <div key={`${recipe.title}-${i}`}>
                   <div className="mb-1 flex items-center justify-between px-1">
                     <span className="text-xs font-bold text-emerald-700">
-                      {i + 1}日目 ・ {ASSIGNEES[i % 2]}
+                      {i + 1}日目
                     </span>
-                    <button
-                      onClick={() => swapDay(i)}
-                      className="flex items-center gap-1 text-xs font-bold text-stone-500"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" /> この日だけ入れ替え
-                    </button>
+                    <span className="flex items-center gap-2">
+                      <button
+                        onClick={() => openSwap(i)}
+                        className="flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" /> この日だけ入れ替え
+                      </button>
+                      <button
+                        onClick={() => randomSwapDay(i)}
+                        className="flex items-center gap-1 text-xs font-bold text-stone-500"
+                      >
+                        <Shuffle className="h-3.5 w-3.5" /> おまかせ
+                      </button>
+                    </span>
                   </div>
                   {renderRecipeCard(recipe, { inPlan: true })}
                 </div>
@@ -1556,7 +1620,6 @@ export default function CoupleMealPlanner() {
                           <span>
                             {p.day_label}：{rec?.title ?? "未定"}
                           </span>
-                          <span className="text-xs text-stone-400">{p.assignee}</span>
                         </li>
                       );
                     })}
@@ -1918,6 +1981,123 @@ export default function CoupleMealPlanner() {
             </>
           )}
         </main>
+
+        {swapIndex !== null && (
+          <div className="fixed inset-0 z-30 flex items-end bg-black/40" role="dialog" aria-label="入れ替えを選ぶ">
+            <div className="mx-auto flex max-h-[88vh] w-full max-w-md flex-col rounded-t-3xl bg-amber-50 p-4 shadow-xl">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-stone-800">
+                  {swapIndex + 1}日目を入れ替える
+                </h2>
+                <button
+                  onClick={() => setSwapIndex(null)}
+                  aria-label="閉じる"
+                  className="rounded-full bg-white p-1.5 text-stone-500 shadow-sm"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-stone-500">
+                全{allRecipes.length}品から選べるよ（お気に入り・リンク追加も含む）。予算オーバーも表示するね。
+              </p>
+              <input
+                value={swapQuery}
+                onChange={(e) => setSwapQuery(e.target.value)}
+                placeholder="料理名・材料で検索（例：鶏、卵、カレー）"
+                className="mt-3 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {["すべて", ...Array.from(new Set(allRecipes.map((r) => r.category)))].map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setSwapCategory(c)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      swapCategory === c ? "bg-emerald-600 text-white" : "bg-white text-stone-600"
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+                <button
+                  onClick={() => setSwapFavOnly((v) => !v)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    swapFavOnly ? "bg-rose-500 text-white" : "bg-white text-stone-600"
+                  }`}
+                >
+                  ❤️ お気に入りだけ
+                </button>
+              </div>
+              <p className="mt-2 text-xs font-bold text-stone-500">{swapOptions.length}品</p>
+              <div className="mt-1 flex-1 space-y-2 overflow-y-auto pb-2">
+                {swapOptions.map(({ recipe, cost, fav }) => {
+                  const isCurrent = draftPlan[swapIndex]?.title === recipe.title;
+                  const otherDay = draftPlan.findIndex(
+                    (p, i) => i !== swapIndex && p.title === recipe.title,
+                  );
+                  const inBudget = cost.total <= perDayBudget;
+                  return (
+                    <div
+                      key={recipe.id}
+                      className="flex items-center gap-3 rounded-2xl border border-amber-100 bg-white p-3 shadow-sm"
+                    >
+                      <div className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl bg-gradient-to-br from-amber-100 to-rose-100 text-2xl">
+                        {recipe.emoji ?? "🍽️"}
+                        {recipe.image_url && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={recipe.image_url}
+                            alt=""
+                            loading="lazy"
+                            className="absolute inset-0 h-full w-full object-cover"
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold text-stone-800">
+                          {fav && <span className="mr-1 text-rose-500">❤️</span>}
+                          {recipe.title}
+                        </p>
+                        <p className="text-[11px] text-stone-500">
+                          {recipe.category} ・ {recipe.cook_time}分
+                          {recipe.items.length > 0 ? (
+                            <>
+                              {" ・ "}約{cost.total.toLocaleString()}円{" "}
+                              <span className={inBudget ? "font-bold text-emerald-600" : "font-bold text-rose-500"}>
+                                {inBudget ? "予算内" : "予算オーバー"}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="font-bold text-amber-600"> ・ 材料未入力</span>
+                          )}
+                          {otherDay >= 0 && <span> ・ {otherDay + 1}日目と同じ</span>}
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => pickForDay(recipe)}
+                        disabled={isCurrent}
+                        className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold ${
+                          isCurrent
+                            ? "bg-stone-100 text-stone-400"
+                            : "bg-emerald-600 text-white"
+                        }`}
+                      >
+                        {isCurrent ? "今の料理" : "この日にする"}
+                      </button>
+                    </div>
+                  );
+                })}
+                {swapOptions.length === 0 && (
+                  <p className="rounded-2xl border border-dashed bg-white py-8 text-center text-sm text-stone-400">
+                    見つからなかったよ。検索や絞り込みをゆるめてみてね
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {toast && (
           <div className="safe-bottom-toast fixed left-1/2 z-20 -translate-x-1/2 rounded-full bg-stone-800 px-4 py-2 text-sm text-white shadow">

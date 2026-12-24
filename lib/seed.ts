@@ -61,6 +61,8 @@ export const SEED_INGREDIENTS: Ingredient[] = [
   ing("ツナ缶", "調味料・その他", "1缶", 108),
   ing("キムチ", "調味料・その他", "100g", 68),
   ing("餃子の皮", "調味料・その他", "10枚", 48),
+  ing("中華麺", "主食", "1玉", 38),
+  ing("小麦粉", "調味料・その他", "100g", 20),
 ];
 
 type ItemTuple = [string, number, string];
@@ -88,7 +90,7 @@ const r = (
   source_name,
 });
 
-// 基本レシピ36品（2人分の分量）
+// 基本レシピ49品（2人分の分量）
 // 画像は各レシピページ（source_url）のリンクプレビュー画像（og:image）。絵文字は画像が読めないときのフォールバック。
 export const SEED_RECIPES: Recipe[] = [
   r("鶏の照り焼き", "🍗", "https://asset.oceans-nadia.com/upload/save_image/26/268e505cc2bb653c0de95ad48acb815d?impolicy=cropwm&w=1200&h=630", "和食", 20, [["鶏もも肉", 300, "g"], ["長ねぎ", 1, "本"], ["米", 2, "合"]], "鶏肉を焼いて、しょうゆ・みりん・砂糖のタレをからめる", "https://oceans-nadia.com/user/47343/recipe/399105", "Nadia"),
@@ -127,6 +129,19 @@ export const SEED_RECIPES: Recipe[] = [
   r("豚こまと玉ねぎの甘辛生姜焼き", "🐷", "https://wp-assets.orangepage.net/wp-content/uploads/2026/11/11114819/20261111-030159766.jpg?w=600", "和食", 15, [["豚こま肉", 250, "g"], ["玉ねぎ", 1, "個"], ["米", 2, "合"]], "豚こまと玉ねぎを炒めて甘辛い生姜ダレをからめる", "https://orangepage.easycookme.com/recipes/305951", "オレンジページnet"),
   r("豚もやしと豆腐のうま塩炒め", "🌱", "https://recipe.r10s.jp/recipe-space/d/strg/ctrl/3/121a0e82f09b0e7009fb2e29dcda2d901b0247f3.37.9.3.3.jpg?interpolation=lanczos-none&fit=around|716:716&crop=716:716;*,*", "中華", 10, [["豚こま肉", 150, "g"], ["もやし", 1, "袋"], ["豆腐", 1, "丁"], ["米", 2, "合"]], "豚肉ともやしを炒めて豆腐を加え、うま塩味に仕上げる", "https://recipe.rakuten.co.jp/recipe/1140053834/", "楽天レシピ"),
   r("鶏むね肉とキャベツのガリバタ炒め", "🧄", "https://asset.oceans-nadia.com/upload/save_image/ef/ef7c679fa48f9d30cdfbc53896873248.jpeg?impolicy=cropwm&w=500&h=500", "和食", 15, [["鶏むね肉", 300, "g"], ["キャベツ", 1, "1/4個"], ["米", 2, "合"]], "鶏むね肉とキャベツを炒めてガーリックバターで仕上げる", "https://oceans-nadia.com/user/749006/recipe/460587", "Nadia"),
+  r("基本の豚汁", "🍲", "https://www.sirogohan.com/_files/recipe/images/tonjiru/tonjirusai15602.JPG", "和食", 25, [["豚バラ肉", 150, "g"], ["大根", 1, "1/4本"], ["にんじん", 1, "本"], ["豆腐", 1, "丁"], ["長ねぎ", 1, "本"], ["米", 2, "合"]], "具材を煮て味噌を溶き入れる", "https://www.sirogohan.com/sp/recipe/tonjiru/", "白ごはん.com"),
+  r("基本の筑前煮", "🥕", "https://www.sirogohan.com/_files/recipe/images/tikuzenni/tikuzennisai0135.JPG", "和食", 35, [["鶏もも肉", 200, "g"], ["にんじん", 1, "本"], ["大根", 1, "1/4本"], ["しめじ", 1, "パック"], ["米", 2, "合"]], "具材を炒めてだしと調味料で煮含める", "https://www.sirogohan.com/sp/recipe/tikuzenni/", "白ごはん.com"),
+  r("基本の焼きそば", "🍝", "https://asset.oceans-nadia.com/upload/save_image/c5/c54e964217b60283c518809b79ab42c1.jpeg?impolicy=cropwm&w=500&h=500", "和食", 15, [["中華麺", 2, "玉"], ["豚こま肉", 150, "g"], ["キャベツ", 1, "1/4個"], ["もやし", 1, "袋"], ["にんじん", 1, "本"]], "肉と野菜を炒めて麺とソースをからめる", "https://oceans-nadia.com/user/143021/recipe/381553", "Nadia"),
+  r("ふわふわお好み焼き", "🥞", "https://asset.oceans-nadia.com/upload/save_image/e5/e5cff885940e63dec057cd45d8834ad9.jpg?impolicy=cropwm&w=500&h=500", "和食", 20, [["小麦粉", 100, "g"], ["キャベツ", 1, "1/4個"], ["卵", 2, "個"], ["豚バラ肉", 100, "g"]], "生地とキャベツを混ぜて豚肉をのせて焼く", "https://oceans-nadia.com/user/10254/recipe/440804", "Nadia"),
+  r("基本の牛丼", "🍚", "https://asset.oceans-nadia.com/upload/save_image/7a/7a9db4794b85790675a1dede94400e57.jpeg?impolicy=cropwm&w=500&h=500", "和食", 20, [["牛こま肉", 250, "g"], ["玉ねぎ", 1, "個"], ["米", 2, "合"], ["卵", 2, "個"]], "牛肉と玉ねぎを甘辛く煮てごはんにのせる", "https://oceans-nadia.com/user/426641/recipe/429240", "Nadia"),
+  r("ピーマンの肉詰め", "🫑", "https://asset.oceans-nadia.com/upload/save_image/a8/a8edd686eb8c310564cfd24872ba3c7f.jpg?impolicy=cropwm&w=500&h=500", "和食", 25, [["合いびき肉", 250, "g"], ["ピーマン", 4, "個"], ["玉ねぎ", 1, "個"], ["米", 2, "合"]], "ピーマンに肉だねを詰めて焼き、タレをからめる", "https://oceans-nadia.com/user/262519/recipe/442193", "Nadia"),
+  r("青椒肉絲", "🫑", "https://asset.oceans-nadia.com/upload/save_image/3b/3ba0b702d94a29cf5fe8cb5458ee9734.jpg?impolicy=cropwm&w=500&h=500", "中華", 15, [["牛こま肉", 200, "g"], ["ピーマン", 3, "個"], ["米", 2, "合"]], "牛肉とピーマンを細切りにして炒める", "https://oceans-nadia.com/user/13780/recipe/442125", "Nadia"),
+  r("揚げない酢豚", "🐷", "https://asset.oceans-nadia.com/upload/save_image/07/07538a450b298ade1c3e15806bd923a1.jpg?impolicy=cropwm&w=500&h=500", "中華", 25, [["豚こま肉", 250, "g"], ["玉ねぎ", 1, "個"], ["ピーマン", 2, "個"], ["にんじん", 1, "本"], ["米", 2, "合"]], "豚肉を丸めて焼き、野菜と甘酢あんをからめる", "https://oceans-nadia.com/user/988588/recipe/473138", "Nadia"),
+  r("エビチリ", "🍤", "https://images.microcms-assets.io/assets/3834bb6c71eb4fdd912121537b20e72d/d6b671df56384dee83d0df34249132ef/recipe_main_image_805699.jpg?fm=webp&q=60&fit=min", "中華", 20, [["えび", 200, "g"], ["長ねぎ", 1, "本"], ["卵", 2, "個"], ["米", 2, "合"]], "えびを炒めてチリソースをからめる", "https://park.ajinomoto.co.jp/recipe/card/805699/", "味の素パーク"),
+  r("基本のビビンバ", "🍚", "https://asset.oceans-nadia.com/upload/save_image/78/78b55eb4012aafd05c57f50914fa0a0c.jpg?impolicy=cropwm&w=500&h=500", "中華", 25, [["牛こま肉", 150, "g"], ["もやし", 1, "袋"], ["ほうれん草", 1, "束"], ["にんじん", 1, "本"], ["卵", 2, "個"], ["米", 2, "合"], ["キムチ", 100, "g"]], "ナムルと牛肉をのせて混ぜて食べる", "https://oceans-nadia.com/user/45109/recipe/480476", "Nadia"),
+  r("ビーフシチュー", "🍲", "https://asset.oceans-nadia.com/upload/save_image/48/48877900b062943f4cb087348e666ccf.jpg?impolicy=cropwm&w=500&h=500", "洋食", 45, [["牛こま肉", 250, "g"], ["じゃがいも", 2, "個"], ["にんじん", 1, "本"], ["玉ねぎ", 1, "個"], ["ブロッコリー", 1, "株"]], "牛肉と野菜を煮込んでシチューに仕上げる", "https://oceans-nadia.com/user/1647359/recipe/538504", "Nadia"),
+  r("クリームシチュー", "🥛", "https://asset.oceans-nadia.com/upload/save_image/60/60ce9d0837be3b25d6256ba991fa310b.jpeg?impolicy=cropwm&w=500&h=500", "洋食", 35, [["鶏もも肉", 200, "g"], ["じゃがいも", 2, "個"], ["にんじん", 1, "本"], ["玉ねぎ", 1, "個"], ["牛乳", 400, "ml"], ["ブロッコリー", 1, "株"]], "具材を煮て牛乳でクリーム味に仕上げる", "https://oceans-nadia.com/user/657747/recipe/445935", "Nadia"),
+  r("ロールキャベツ", "🥬", "https://asset.oceans-nadia.com/upload/save_image/4e/4e6707fcc6ea607cecb64b60e89c0fbd.jpeg?impolicy=cropwm&w=500&h=500", "洋食", 40, [["合いびき肉", 250, "g"], ["キャベツ", 2, "1/4個"], ["玉ねぎ", 1, "個"], ["トマト缶", 1, "缶"]], "肉だねをキャベツで巻いてトマトで煮込む", "https://oceans-nadia.com/user/767530/recipe/446702", "Nadia"),
 ];
 
 // 画像が無いレシピ（リンク追加で取れなかった場合など）は、関係ない料理の写真で
