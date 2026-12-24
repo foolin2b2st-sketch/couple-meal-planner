@@ -260,16 +260,52 @@ export default function CoupleMealPlanner() {
       return;
     }
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => {
-      setUserEmail(data.session?.user?.email ?? null);
-      setAuthReady(true);
-      if (data.session) fetchAll();
+    // 前回ログインしたメールを覚えておき、万一セッションが切れても
+    // メール入力だけは省けるようにする
+    try {
+      const lastEmail = localStorage.getItem("futari-gohan-last-email");
+      if (lastEmail) setLoginEmail(lastEmail);
+    } catch {}
+    // セッション確認が終わるまではログイン画面を出さず「読み込み中…」の
+    // ままにする（authReady）。保存済みセッションがあれば、そのまま
+    // メイン画面に入るので、毎回のログインは不要。
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        setUserEmail(null);
+      } else if (session) {
+        setUserEmail(session.user.email ?? null);
+        fetchAll();
+      }
+      if (event === "INITIAL_SESSION" || event === "SIGNED_OUT" || session) {
+        setAuthReady(true);
+      }
     });
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
-      setUserEmail(session?.user?.email ?? null);
-      if (session) fetchAll();
-    });
-    return () => sub.subscription.unsubscribe();
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (data.session) {
+          setUserEmail(data.session.user.email ?? null);
+          fetchAll();
+        }
+        setAuthReady(true);
+      })
+      .catch(() => setAuthReady(true));
+    // 通信が不安定でセッション確認が長引いても、読み込み表示で
+    // 固まらないようにする（後からセッションが届けば自動で入る）
+    const fallback = setTimeout(() => setAuthReady(true), 10000);
+    // iOSのホーム画面アプリは背面でタイマーが止まり、トークン更新が
+    // 遅れることがある。前面に戻るたびに自動更新を起こし直す
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void supabase.auth.startAutoRefresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(fallback);
+      document.removeEventListener("visibilitychange", onVisible);
+      sub.subscription.unsubscribe();
+    };
   }, [fetchAll, loadDemo]);
 
   // Realtime同期
@@ -1018,18 +1054,32 @@ export default function CoupleMealPlanner() {
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase) return;
+    const email = loginEmail.trim();
     const fn =
       authMode === "login"
-        ? supabase.auth.signInWithPassword({ email: loginEmail, password: loginPassword })
-        : supabase.auth.signUp({ email: loginEmail, password: loginPassword });
+        ? supabase.auth.signInWithPassword({ email, password: loginPassword })
+        : supabase.auth.signUp({ email, password: loginPassword });
     const { error } = await fn;
     if (error) showToast(error.message);
-    else showToast(authMode === "login" ? "ログインしたよ" : "登録したよ。確認メールが来たら開いてね");
+    else {
+      try {
+        localStorage.setItem("futari-gohan-last-email", email);
+      } catch {}
+      showToast(authMode === "login" ? "ログインしたよ" : "登録したよ。確認メールが来たら開いてね");
+    }
   };
 
   // ---------- 表示 ----------
   if (!authReady) {
-    return <div className="min-h-screen grid place-items-center bg-amber-50">読み込み中…</div>;
+    // セッション確認中。ログイン画面は出さず、確認できたらそのまま入る
+    return (
+      <div className="min-h-screen grid place-items-center bg-amber-50 text-stone-500">
+        <div className="text-center">
+          <div className="text-4xl">🍙</div>
+          <p className="mt-2 text-sm">読み込み中…</p>
+        </div>
+      </div>
+    );
   }
 
   if (!isDemoMode && !userEmail) {
@@ -1050,6 +1100,10 @@ export default function CoupleMealPlanner() {
             <input
               type="email"
               required
+              autoComplete="email"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
               placeholder="メールアドレス"
               value={loginEmail}
               onChange={(e) => setLoginEmail(e.target.value)}
@@ -1058,6 +1112,7 @@ export default function CoupleMealPlanner() {
             <input
               type="password"
               required
+              autoComplete={authMode === "login" ? "current-password" : "new-password"}
               placeholder="パスワード"
               value={loginPassword}
               onChange={(e) => setLoginPassword(e.target.value)}
@@ -1075,6 +1130,8 @@ export default function CoupleMealPlanner() {
           </button>
           <p className="mt-4 text-xs leading-relaxed text-stone-400">
             共有できるのは、登録された2人のアカウントだけだよ。
+            一度ログインすれば、この端末では次回から自動で開くよ（毎回のログインはいらないよ）。
+            Safariとホーム画面のアプリは保存場所が別々なので、それぞれで一度ずつログインしてね。
           </p>
           {toast && <p className="mt-3 rounded-xl bg-stone-800 px-3 py-2 text-center text-sm text-white">{toast}</p>}
         </div>
