@@ -1,632 +1,1496 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
-import { supabase } from '@/lib/supabase';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ShoppingCart,
   Calendar,
-  Store,
-  Sparkles,
   Check,
-  Plus,
-  Trash2,
-  Share2,
   ChefHat,
+  ExternalLink,
+  Heart,
+  Link2,
+  MapPin,
+  Plus,
+  RefreshCw,
+  Share2,
+  ShoppingCart,
+  Shuffle,
+  Sparkles,
+  Store,
   Users,
-} from 'lucide-react';
+} from "lucide-react";
+import { isDemoMode, supabase } from "@/lib/supabase";
+import { SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
+import {
+  cookpadSearchUrl,
+  formatDate,
+  parseFridge,
+  parseIngredientLines,
+  recipeCost,
+  resolvePrice,
+} from "@/lib/planner";
+import type {
+  Ingredient,
+  MealPlan,
+  Recipe,
+  ShoppingItem,
+  Supermarket,
+} from "@/lib/types";
 
-type Ingredient = {
-  id: string;
-  name: string;
-  category: string;
-  unit: string;
-  normal_price: number;
-  sale_price: number | null;
-  is_on_sale: boolean;
+type Tab = "candidates" | "plan" | "favorites" | "shop" | "super";
+const ASSIGNEES = ["りんこ担当", "彼担当", "ふたりで"];
+const CATEGORIES = ["すべて", "和食", "中華", "洋食", "リンク"];
+const uid = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `id-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+type DemoState = {
+  recipes: Recipe[];
+  favorites: string[];
+  plans: MealPlan[];
+  shopping: ShoppingItem[];
+  stores: Supermarket[];
+  storePrices: Record<string, Ingredient[]>;
+  selectedStoreId: string | null;
 };
 
-type RecipeItem = {
-  name: string;
-  amount: number;
-  unit: string;
+const emptyDemo: DemoState = {
+  recipes: [],
+  favorites: [],
+  plans: [],
+  shopping: [],
+  stores: [{ id: "demo-store", name: "いつものスーパー" }],
+  storePrices: {},
+  selectedStoreId: "demo-store",
 };
-
-type Recipe = {
-  id: string;
-  title: string;
-  category: string;
-  cook_time: number;
-  items: RecipeItem[];
-  steps: string[];
-};
-
-type MealPlan = {
-  id: string;
-  day_label: string;
-  recipe_id: string;
-  assignee: string;
-};
-
-type ShoppingItem = {
-  id: string;
-  name: string;
-  category: string;
-  amount_text: string;
-  estimated_price: number;
-  checked: boolean;
-};
-
-const ASSIGNEES = ['私担当', '旦那担当', 'ふたりで'];
 
 export default function CoupleMealPlanner() {
-  const [tab, setTab] = useState<'plan' | 'shop' | 'super'>('plan');
-  const [supermarketName, setSupermarketName] = useState('いつものスーパー');
-  const [editingSuper, setEditingSuper] = useState(false);
+  const [tab, setTab] = useState<Tab>("candidates");
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(isDemoMode);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [notice, setNotice] = useState("");
 
-  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
-  const [recipes, setRecipes] = useState<Recipe[]>([]);
-  const [mealPlans, setMealPlans] = useState<MealPlan[]>([]);
-  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
+  const [dbRecipes, setDbRecipes] = useState<Recipe[]>([]);
+  const [baseIngredients, setBaseIngredients] = useState<Ingredient[]>([]);
+  const [stores, setStores] = useState<Supermarket[]>([]);
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
+  const [storePrices, setStorePrices] = useState<Ingredient[]>([]);
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [plans, setPlans] = useState<MealPlan[]>([]);
+  const [shopping, setShopping] = useState<ShoppingItem[]>([]);
+  const demoRef = useRef<DemoState>(emptyDemo);
 
-  // 予算シミュレーター用
-  const [budget, setBudget] = useState<number>(2500);
-  const [days, setDays] = useState<number>(3);
-  const [fridgeMemo, setFridgeMemo] = useState<string>('');
-  const [copiedToast, setCopiedToast] = useState(false);
+  const [budget, setBudget] = useState(3000);
+  const [days, setDays] = useState(3);
+  const [fridge, setFridge] = useState("");
+  const [category, setCategory] = useState("すべて");
+  const [maxTime, setMaxTime] = useState(60);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [shuffleSeed, setShuffleSeed] = useState(0);
+  const [draftPlan, setDraftPlan] = useState<Recipe[]>([]);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  // 新規食材登録用
-  const [newIngName, setNewIngName] = useState('');
-  const [newIngCat, setNewIngCat] = useState('野菜・果物');
-  const [newIngUnit, setNewIngUnit] = useState('1個');
-  const [newIngPrice, setNewIngPrice] = useState('');
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkDraft, setLinkDraft] = useState<{
+    title: string;
+    source_url: string;
+    source_name: string;
+    image_url: string | null;
+    cook_time: number;
+    ingredientText: string;
+    note: string;
+  } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [nearby, setNearby] = useState<Supermarket[]>([]);
+  const [locating, setLocating] = useState(false);
+  const [newStoreName, setNewStoreName] = useState("");
+  const [toast, setToast] = useState("");
 
-  // 初期データ取得＆リアルタイム購読
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2600);
+  };
+
+  // ---------- デモモード（環境変数なし） ----------
+  const saveDemo = useCallback((patch: Partial<DemoState>) => {
+    demoRef.current = { ...demoRef.current, ...patch };
+    try {
+      localStorage.setItem("meal-planner-demo", JSON.stringify(demoRef.current));
+    } catch {}
+  }, []);
+
+  const loadDemo = useCallback(() => {
+    try {
+      const raw = localStorage.getItem("meal-planner-demo");
+      if (raw) demoRef.current = { ...emptyDemo, ...JSON.parse(raw) };
+    } catch {}
+    const d = demoRef.current;
+    setDbRecipes(d.recipes);
+    setFavorites(d.favorites);
+    setPlans(d.plans);
+    setShopping(d.shopping);
+    setStores(d.stores);
+    setSelectedStoreId(d.selectedStoreId);
+    setStorePrices(d.selectedStoreId ? d.storePrices[d.selectedStoreId] ?? [] : []);
+  }, []);
+
+  // ---------- Supabase ----------
+  const fetchAll = useCallback(async () => {
+    if (!supabase) return;
+    const [recipes, ingredients, supermarkets, favs, mealPlans, shoppingItems, settings] =
+      await Promise.all([
+        supabase.from("recipes").select("*"),
+        supabase.from("ingredients").select("*"),
+        supabase.from("supermarkets").select("*").order("created_at"),
+        supabase.from("favorite_recipes").select("recipe_id"),
+        supabase.from("meal_plans").select("*").order("sort_order"),
+        supabase.from("shopping_items").select("*").order("created_at"),
+        supabase.from("app_settings").select("*").eq("id", 1).maybeSingle(),
+      ]);
+    if (recipes.data) setDbRecipes(recipes.data as Recipe[]);
+    if (ingredients.data) setBaseIngredients(ingredients.data as Ingredient[]);
+    if (supermarkets.data) setStores(supermarkets.data as Supermarket[]);
+    if (favs.data) setFavorites(favs.data.map((f: { recipe_id: string }) => f.recipe_id));
+    if (mealPlans.data) setPlans(mealPlans.data as MealPlan[]);
+    if (shoppingItems.data) setShopping(shoppingItems.data as ShoppingItem[]);
+    const selected = settings.data?.selected_supermarket_id as string | undefined;
+    if (selected) setSelectedStoreId(selected);
+    else if (supermarkets.data?.length) setSelectedStoreId(supermarkets.data[0].id);
+    if (recipes.error && recipes.error.code !== "PGRST116") {
+      setNotice(
+        "データを読み込めませんでした。共有メンバーに登録されているか、SQLが適用済みか確認してください。",
+      );
+    }
+  }, []);
+
   useEffect(() => {
-    fetchAll();
+    if (isDemoMode) {
+      loadDemo();
+      return;
+    }
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setUserEmail(data.session?.user?.email ?? null);
+      setAuthReady(true);
+      if (data.session) fetchAll();
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => {
+      setUserEmail(session?.user?.email ?? null);
+      if (session) fetchAll();
+    });
+    return () => sub.subscription.unsubscribe();
+  }, [fetchAll, loadDemo]);
 
+  // Realtime同期
+  useEffect(() => {
+    if (!supabase || !userEmail) return;
     const channel = supabase
-      .channel('realtime-meal-planner')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => fetchSettings())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ingredients' }, () => fetchIngredients())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'recipes' }, () => fetchRecipes())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'meal_plans' }, () => fetchMealPlans())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, () => fetchShoppingItems())
+      .channel("meal-planner-sync")
+      .on("postgres_changes", { event: "*", schema: "public", table: "meal_plans" }, fetchAll)
+      .on("postgres_changes", { event: "*", schema: "public", table: "shopping_items" }, fetchAll)
+      .on("postgres_changes", { event: "*", schema: "public", table: "favorite_recipes" }, fetchAll)
+      .on("postgres_changes", { event: "*", schema: "public", table: "recipes" }, fetchAll)
+      .on("postgres_changes", { event: "*", schema: "public", table: "ingredient_prices" }, () =>
+        loadStorePrices(selectedStoreId),
+      )
       .subscribe();
-
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userEmail, fetchAll, selectedStoreId]);
 
-  async function fetchAll() {
-    await Promise.all([
-      fetchSettings(),
-      fetchIngredients(),
-      fetchRecipes(),
-      fetchMealPlans(),
-      fetchShoppingItems(),
-    ]);
-  }
-
-  async function fetchSettings() {
-    const { data } = await supabase.from('app_settings').select('*').eq('id', 1).single();
-    if (data) setSupermarketName(data.supermarket_name);
-  }
-
-  async function fetchIngredients() {
-    const { data } = await supabase.from('ingredients').select('*').order('category');
-    if (data) setIngredients(data);
-  }
-
-  async function fetchRecipes() {
-    const { data } = await supabase.from('recipes').select('*');
-    if (data) setRecipes(data);
-  }
-
-  async function fetchMealPlans() {
-    const { data } = await supabase.from('meal_plans').select('*').order('created_at');
-    if (data) setMealPlans(data);
-  }
-
-  async function fetchShoppingItems() {
-    const { data } = await supabase.from('shopping_items').select('*').order('created_at');
-    if (data) setShoppingItems(data);
-  }
-
-  // スーパー名保存
-  async function saveSupermarketName() {
-    setEditingSuper(false);
-    await supabase.from('app_settings').update({ supermarket_name: supermarketName }).eq('id', 1);
-  }
-
-  // レシピ1品あたりの概算コスト計算
-  const getRecipeCost = (recipe: Recipe) => {
-    let total = 0;
-    for (const item of recipe.items) {
-      if (fridgeMemo && fridgeMemo.includes(item.name)) continue; // 冷蔵庫にある食材は0円扱い
-      const ing = ingredients.find((i) => i.name === item.name);
-      if (!ing) {
-        total += 150;
-        continue;
+  const loadStorePrices = useCallback(
+    async (storeId: string | null) => {
+      if (!storeId) {
+        setStorePrices([]);
+        return;
       }
-      const unitPrice = ing.is_on_sale && ing.sale_price ? ing.sale_price : ing.normal_price;
-      if (ing.unit === '100g' && item.unit === 'g') {
-        total += Math.round((unitPrice * item.amount) / 100);
+      if (isDemoMode) {
+        setStorePrices(demoRef.current.storePrices[storeId] ?? []);
+        return;
+      }
+      if (!supabase) return;
+      const { data } = await supabase
+        .from("ingredient_prices")
+        .select("*")
+        .eq("supermarket_id", storeId);
+      if (data) setStorePrices(data as Ingredient[]);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    loadStorePrices(selectedStoreId);
+  }, [selectedStoreId, loadStorePrices]);
+
+  // ---------- 派生データ ----------
+  const allRecipes = useMemo(() => {
+    const byTitle = new Map<string, Recipe>();
+    for (const r of SEED_RECIPES) byTitle.set(r.title, r);
+    for (const r of dbRecipes) byTitle.set(r.title, { ...r, items: r.items ?? [], steps: r.steps ?? [] });
+    return [...byTitle.values()];
+  }, [dbRecipes]);
+
+  const fridgeNames = useMemo(() => parseFridge(fridge), [fridge]);
+  const selectedStore = stores.find((s) => s.id === selectedStoreId) ?? null;
+  const perDayBudget = Math.floor(budget / Math.max(days, 1));
+
+  const costOf = useCallback(
+    (recipe: Recipe) => recipeCost(recipe, storePrices, baseIngredients, fridgeNames),
+    [storePrices, baseIngredients, fridgeNames],
+  );
+
+  const candidates = useMemo(() => {
+    const scored = allRecipes
+      .filter((r) => r.items.length > 0) // 材料未入力は予算候補に入れない
+      .filter((r) => category === "すべて" || r.category === category)
+      .filter((r) => r.cook_time <= maxTime)
+      .filter((r) => !onlyFavorites || favorites.includes(r.id) || favorites.includes(`seed:${r.title}`))
+      .map((r) => ({ recipe: r, cost: costOf(r) }));
+    scored.sort((a, b) => {
+      const aIn = a.cost.total <= perDayBudget ? 0 : 1;
+      const bIn = b.cost.total <= perDayBudget ? 0 : 1;
+      if (aIn !== bIn) return aIn - bIn;
+      const aFav = favorites.includes(a.recipe.id) ? 0 : 1;
+      const bFav = favorites.includes(b.recipe.id) ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      if (b.cost.saleCount !== a.cost.saleCount) return b.cost.saleCount - a.cost.saleCount;
+      // シャッフル時は疑似ランダムに並べ替える
+      if (shuffleSeed > 0) {
+        const ha = Math.sin(shuffleSeed * 997 + a.recipe.title.length * 31 + a.cost.total) ;
+        const hb = Math.sin(shuffleSeed * 997 + b.recipe.title.length * 31 + b.cost.total);
+        return ha - hb;
+      }
+      return a.cost.total - b.cost.total;
+    });
+    return scored;
+  }, [allRecipes, category, maxTime, onlyFavorites, favorites, costOf, perDayBudget, shuffleSeed]);
+
+  const wantList = useMemo(
+    () => allRecipes.filter((r) => r.items.length === 0),
+    [allRecipes],
+  );
+  const favoriteRecipes = useMemo(
+    () =>
+      allRecipes.filter(
+        (r) => favorites.includes(r.id) || favorites.includes(`seed:${r.title}`),
+      ),
+    [allRecipes, favorites],
+  );
+  const draftTotal = draftPlan.reduce((s, r) => s + costOf(r).total, 0);
+  const shoppingTotal = shopping.reduce((s, i) => s + i.estimated_price, 0);
+
+  // ---------- アクション ----------
+  /** seedレシピをDBに登録して実IDを返す（お気に入り・献立保存用） */
+  const ensureRecipeId = useCallback(
+    async (recipe: Recipe): Promise<string> => {
+      if (!recipe.id.startsWith("seed:")) return recipe.id;
+      if (isDemoMode) {
+        const existing = demoRef.current.recipes.find((r) => r.title === recipe.title);
+        if (existing) return existing.id;
+        const saved = { ...recipe, id: uid() };
+        saveDemo({ recipes: [...demoRef.current.recipes, saved] });
+        setDbRecipes(demoRef.current.recipes);
+        return saved.id;
+      }
+      if (!supabase) return recipe.id;
+      const { data, error } = await supabase
+        .from("recipes")
+        .upsert(
+          {
+            title: recipe.title,
+            category: recipe.category,
+            cook_time: recipe.cook_time,
+            items: recipe.items,
+            steps: recipe.steps,
+            emoji: recipe.emoji ?? "🍽️",
+            servings: recipe.servings ?? 2,
+            source_url: recipe.source_url,
+            source_name: recipe.source_name,
+          },
+          { onConflict: "title" },
+        )
+        .select("id")
+        .single();
+      if (error || !data) throw new Error(error?.message ?? "レシピ登録に失敗しました");
+      await fetchAll();
+      return data.id as string;
+    },
+    [fetchAll, saveDemo],
+  );
+
+  const toggleFavorite = async (recipe: Recipe) => {
+    try {
+      const isFav = favorites.includes(recipe.id) || favorites.includes(`seed:${recipe.title}`);
+      if (isDemoMode) {
+        const id = await ensureRecipeId(recipe);
+        const next = isFav
+          ? favorites.filter((f) => f !== id && f !== recipe.id && f !== `seed:${recipe.title}`)
+          : [...favorites, id];
+        setFavorites(next);
+        saveDemo({ favorites: next });
+        return;
+      }
+      if (!supabase) return;
+      const id = await ensureRecipeId(recipe);
+      if (isFav) {
+        await supabase.from("favorite_recipes").delete().eq("recipe_id", id);
+        setFavorites((prev) => prev.filter((f) => f !== id));
       } else {
-        total += Math.round(unitPrice * item.amount);
+        await supabase
+          .from("favorite_recipes")
+          .upsert({ recipe_id: id, created_by: userEmail }, { onConflict: "recipe_id" });
+        setFavorites((prev) => [...prev, id]);
       }
+      showToast(isFav ? "お気に入りから外したよ" : "ふたりのお気に入りに保存したよ ❤️");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "保存できなかったよ");
     }
-    return total;
   };
 
-  // 予算から献立＆買い物リストを自動生成してDB保存
-  async function generatePlanFromBudget() {
-    if (recipes.length === 0) return;
-
-    // コスト順にソートしつつ、特売食材を多く使うものを優先
-    const scored = recipes
-      .map((r) => ({
-        recipe: r,
-        cost: getRecipeCost(r),
-      }))
-      .sort((a, b) => a.cost - b.cost);
-
-    const selected: Recipe[] = [];
-    let currentTotal = 0;
-
-    for (let d = 0; d < days; d++) {
-      // 予算内に収まる候補から選択（重複をなるべく避ける）
-      const candidates = scored.filter(
-        (s) => currentTotal + s.cost <= budget && !selected.some((sel) => sel.id === s.recipe.id)
-      );
-      const pick = candidates.length > 0 ? candidates[d % candidates.length] : scored[d % scored.length];
-      selected.push(pick.recipe);
-      currentTotal += pick.cost;
+  const generateDraft = () => {
+    const pool = candidates.map((c) => c.recipe);
+    if (pool.length === 0) {
+      showToast("候補がないよ。条件をゆるめてみてね");
+      return;
     }
+    const picked: Recipe[] = [];
+    let total = 0;
+    const usedCategories = new Set<string>();
+    // 予算内でジャンルが偏らないように貪欲に選ぶ
+    const sorted = [...pool].sort((a, b) => costOf(a).total - costOf(b).total);
+    for (let d = 0; d < days; d++) {
+      const options = sorted.filter(
+        (r) => !picked.some((p) => p.title === r.title) && total + costOf(r).total <= budget,
+      );
+      const fresh = options.find((r) => !usedCategories.has(r.category));
+      const pick = fresh ?? options[0] ?? sorted[d % sorted.length];
+      picked.push(pick);
+      usedCategories.add(pick.category);
+      total += costOf(pick).total;
+    }
+    setDraftPlan(picked);
+    setTab("plan");
+  };
 
-    // 既存の献立と買い物リストをリセットして保存
-    await supabase.from('meal_plans').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    await supabase.from('shopping_items').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+  const shuffleDraft = () => {
+    setShuffleSeed((s) => s + 1);
+    const pool = candidates.map((c) => c.recipe);
+    if (!pool.length) return;
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    const picked: Recipe[] = [];
+    let total = 0;
+    for (const r of shuffled) {
+      if (picked.length >= days) break;
+      if (total + costOf(r).total <= budget || picked.length === 0) {
+        picked.push(r);
+        total += costOf(r).total;
+      }
+    }
+    while (picked.length < days) picked.push(shuffled[picked.length % shuffled.length]);
+    setDraftPlan(picked);
+  };
 
-    const newPlans = selected.map((rec, idx) => ({
-      day_label: `${idx + 1}日目`,
-      recipe_id: rec.id,
-      assignee: idx % 2 === 0 ? '私担当' : '旦那担当',
-    }));
-    await supabase.from('meal_plans').insert(newPlans);
+  const swapDay = (index: number) => {
+    const pool = candidates.map((c) => c.recipe).filter(
+      (r) => !draftPlan.some((p, i) => i !== index && p.title === r.title),
+    );
+    if (!pool.length) return;
+    const current = draftPlan[index];
+    const next = pool.find((r) => r.title !== current?.title) ?? pool[0];
+    setDraftPlan((prev) => prev.map((r, i) => (i === index ? next : r)));
+  };
 
-    // 食材を合算して買い物リスト生成
+  const chooseForPlan = (recipe: Recipe) => {
+    setDraftPlan((prev) => {
+      if (prev.length < days) return [...prev, recipe];
+      const next = [...prev];
+      next[next.length - 1] = recipe;
+      return next;
+    });
+    showToast(`「${recipe.title}」を献立に入れたよ`);
+    setTab("plan");
+  };
+
+  const buildShopping = (recipes: Recipe[]): ShoppingItem[] => {
     const map = new Map<string, { amount: number; unit: string; category: string; price: number }>();
-    for (const rec of selected) {
-      for (const item of rec.items) {
-        if (fridgeMemo && fridgeMemo.includes(item.name)) continue;
-        const ing = ingredients.find((i) => i.name === item.name);
-        const unitPrice = ing ? (ing.is_on_sale && ing.sale_price ? ing.sale_price : ing.normal_price) : 150;
-        const itemCost =
-          ing && ing.unit === '100g' && item.unit === 'g'
-            ? Math.round((unitPrice * item.amount) / 100)
-            : Math.round(unitPrice * item.amount);
-
-        const prev = map.get(item.name);
-        if (prev) {
-          prev.amount += item.amount;
-          prev.price += itemCost;
-        } else {
-          map.set(item.name, {
-            amount: item.amount,
-            unit: item.unit,
-            category: ing?.category || 'その他',
-            price: itemCost,
+    for (const recipe of recipes) {
+      for (const line of costOf(recipe).lines) {
+        if (line.cost === 0) continue; // 冷蔵庫にあるもの
+        const prev = map.get(line.item.name);
+        if (prev && prev.unit === line.item.unit) {
+          prev.amount += line.item.amount;
+          prev.price += line.cost;
+        } else if (!prev) {
+          map.set(line.item.name, {
+            amount: line.item.amount,
+            unit: line.item.unit,
+            category: line.info.category,
+            price: line.cost,
           });
+        } else {
+          prev.price += line.cost;
         }
       }
     }
-
-    const newShopping = Array.from(map.entries()).map(([name, val]) => ({
+    return [...map.entries()].map(([name, v]) => ({
+      id: uid(),
       name,
-      category: val.category,
-      amount_text: `${val.amount}${val.unit}`,
-      estimated_price: val.price,
+      category: v.category,
+      amount_text: `${Math.round(v.amount * 10) / 10}${v.unit}`,
+      estimated_price: v.price,
       checked: false,
     }));
+  };
 
-    if (newShopping.length > 0) {
-      await supabase.from('shopping_items').insert(newShopping);
+  const savePlan = async () => {
+    if (!draftPlan.length) return;
+    try {
+      const items = buildShopping(draftPlan);
+      if (isDemoMode) {
+        const newPlans: MealPlan[] = [];
+        for (let i = 0; i < draftPlan.length; i++) {
+          const id = await ensureRecipeId(draftPlan[i]);
+          newPlans.push({
+            id: uid(),
+            day_label: `${i + 1}日目`,
+            recipe_id: id,
+            assignee: ASSIGNEES[i % 2],
+            sort_order: i,
+          });
+        }
+        setPlans(newPlans);
+        setShopping(items);
+        saveDemo({ plans: newPlans, shopping: items });
+        showToast("献立と買い物リストを保存したよ");
+        setTab("shop");
+        return;
+      }
+      if (!supabase) return;
+      const recipeIds: string[] = [];
+      for (const r of draftPlan) recipeIds.push(await ensureRecipeId(r));
+      await supabase.from("meal_plans").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      await supabase.from("shopping_items").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      await supabase.from("meal_plans").insert(
+        recipeIds.map((recipe_id, i) => ({
+          day_label: `${i + 1}日目`,
+          recipe_id,
+          assignee: ASSIGNEES[i % 2],
+          sort_order: i,
+        })),
+      );
+      if (items.length) {
+        await supabase.from("shopping_items").insert(
+          items.map(({ name, category, amount_text, estimated_price, checked }) => ({
+            name,
+            category,
+            amount_text,
+            estimated_price,
+            checked,
+          })),
+        );
+      }
+      await fetchAll();
+      showToast("献立と買い物リストを共有したよ");
+      setTab("shop");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "保存できなかったよ");
     }
+  };
 
-    await fetchAll();
-  }
+  const toggleShopping = async (item: ShoppingItem) => {
+    const next = shopping.map((i) => (i.id === item.id ? { ...i, checked: !i.checked } : i));
+    setShopping(next);
+    if (isDemoMode) saveDemo({ shopping: next });
+    else if (supabase)
+      await supabase.from("shopping_items").update({ checked: !item.checked }).eq("id", item.id);
+  };
 
-  // 担当ローテーション
-  async function cycleAssignee(plan: MealPlan) {
-    const nextIdx = (ASSIGNEES.indexOf(plan.assignee) + 1) % ASSIGNEES.length;
-    await supabase.from('meal_plans').update({ assignee: ASSIGNEES[nextIdx] }).eq('id', plan.id);
-    fetchMealPlans();
-  }
+  const setAllShopping = async (checked: boolean) => {
+    const next = shopping.map((i) => ({ ...i, checked }));
+    setShopping(next);
+    if (isDemoMode) saveDemo({ shopping: next });
+    else if (supabase)
+      await supabase
+        .from("shopping_items")
+        .update({ checked })
+        .neq("id", "00000000-0000-0000-0000-000000000000");
+  };
 
-  // 買い物リストチェック切り替え
-  async function toggleShoppingCheck(item: ShoppingItem) {
-    setShoppingItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, checked: !i.checked } : i)));
-    await supabase.from('shopping_items').update({ checked: !item.checked }).eq('id', item.id);
-  }
-
-  // 特売フラグ切り替え
-  async function toggleSale(ing: Ingredient) {
-    await supabase.from('ingredients').update({ is_on_sale: !ing.is_on_sale }).eq('id', ing.id);
-    fetchIngredients();
-  }
-
-  // 通常価格の更新
-  async function updateNormalPrice(ing: Ingredient, price: number) {
-    await supabase.from('ingredients').update({ normal_price: price }).eq('id', ing.id);
-    fetchIngredients();
-  }
-
-  // 新しい食材をスーパーマスタに追加
-  async function addIngredient(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newIngName || !newIngPrice) return;
-    await supabase.from('ingredients').insert({
-      name: newIngName,
-      category: newIngCat,
-      unit: newIngUnit,
-      normal_price: Number(newIngPrice),
-      sale_price: Math.round(Number(newIngPrice) * 0.8),
-      is_on_sale: false,
+  const copyForLine = async () => {
+    const planLines = plans.map((p) => {
+      const rec = allRecipes.find((r) => r.id === p.recipe_id);
+      return `・${p.day_label}：${rec?.title ?? "未定"}（${p.assignee}）`;
     });
-    setNewIngName('');
-    setNewIngPrice('');
-    fetchIngredients();
-  }
-
-  // LINE共有テキストコピー
-  function copyForLine() {
-    const planLines = mealPlans.map((p) => {
-      const rec = recipes.find((r) => r.id === p.recipe_id);
-      return `・${p.day_label}：${rec?.title || '未定'}（${p.assignee}）`;
-    });
-    const shopLines = shoppingItems
+    const shopLines = shopping
       .filter((i) => !i.checked)
       .map((i) => `□ ${i.name}（${i.amount_text} / 約${i.estimated_price}円）`);
-
     const text = [
-      `📅 献立プラン（${supermarketName}）`,
+      `🍚 献立プラン（${selectedStore?.name ?? "いつものスーパー"}）`,
       ...planLines,
-      '',
-      `🛒 買い物リスト（合計目安：約${totalEstimatedCost.toLocaleString()}円）`,
-      ...(shopLines.length > 0 ? shopLines : ['すべて購入済み！']),
-    ].join('\n');
+      "",
+      `🛒 買い物リスト（合計目安：約${shoppingTotal.toLocaleString()}円）`,
+      ...(shopLines.length ? shopLines : ["すべて購入済み！"]),
+    ].join("\n");
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else await navigator.clipboard.writeText(text);
+      showToast("LINE用にコピーしたよ");
+    } catch {}
+  };
 
-    navigator.clipboard.writeText(text);
-    setCopiedToast(true);
-    setTimeout(() => setCopiedToast(false), 2500);
+  // ---------- リンク追加 ----------
+  const importLink = async () => {
+    if (!linkUrl.trim()) return;
+    setImporting(true);
+    try {
+      const res = await fetch("/api/import-recipe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: linkUrl.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "取り込めなかったよ");
+      setLinkDraft({
+        title: data.title,
+        source_url: data.source_url,
+        source_name: data.source_name,
+        image_url: data.image_url,
+        cook_time: data.cook_time ?? 20,
+        ingredientText: (data.ingredient_lines ?? []).join("\n"),
+        note: data.note ?? "",
+      });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "取り込めなかったよ");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const saveLinkRecipe = async () => {
+    if (!linkDraft) return;
+    const items = parseIngredientLines(linkDraft.ingredientText);
+    const recipe: Recipe = {
+      id: uid(),
+      title: linkDraft.title.trim() || "リンクのレシピ",
+      category: "リンク",
+      cook_time: linkDraft.cook_time,
+      items,
+      steps: [],
+      emoji: "🔗",
+      servings: 2,
+      source_url: linkDraft.source_url,
+      source_name: linkDraft.source_name,
+      image_url: linkDraft.image_url,
+    };
+    try {
+      if (isDemoMode) {
+        const recipes = [...demoRef.current.recipes, recipe];
+        saveDemo({ recipes });
+        setDbRecipes(recipes);
+      } else if (supabase) {
+        const { error } = await supabase.from("recipes").upsert(
+          {
+            title: recipe.title,
+            category: recipe.category,
+            cook_time: recipe.cook_time,
+            items: recipe.items,
+            steps: recipe.steps,
+            emoji: recipe.emoji,
+            servings: 2,
+            source_url: recipe.source_url,
+            source_name: recipe.source_name,
+            image_url: recipe.image_url,
+          },
+          { onConflict: "title" },
+        );
+        if (error) throw new Error(error.message);
+        await fetchAll();
+      }
+      setLinkDraft(null);
+      setLinkUrl("");
+      showToast(
+        items.length
+          ? "レシピを追加したよ。候補にも出るよ"
+          : "作りたいリストに追加したよ。材料を入れると候補にも出るよ",
+      );
+      setTab("favorites");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "保存できなかったよ");
+    }
+  };
+
+  // ---------- スーパー・価格 ----------
+  const findNearby = () => {
+    if (!navigator.geolocation) {
+      showToast("位置情報が使えないみたい");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const res = await fetch(
+            `/api/nearby-stores?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`,
+          );
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error ?? "取得できなかったよ");
+          setNearby(
+            (data.stores ?? []).map((s: Supermarket & { osm_id: string }) => ({
+              ...s,
+              id: `osm:${s.osm_id}`,
+            })),
+          );
+          if (!data.stores?.length) showToast("近くにスーパーが見つからなかったよ");
+        } catch (e) {
+          showToast(e instanceof Error ? e.message : "取得できなかったよ");
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setLocating(false);
+        showToast("位置情報を許可してね");
+      },
+      { timeout: 10000 },
+    );
+  };
+
+  const selectStore = async (store: Supermarket) => {
+    try {
+      if (isDemoMode) {
+        const exists = demoRef.current.stores.find(
+          (s) => s.id === store.id || (store.osm_id && s.osm_id === store.osm_id),
+        );
+        const saved = exists ?? { ...store, id: uid() };
+        const storesNext = exists ? demoRef.current.stores : [...demoRef.current.stores, saved];
+        saveDemo({ stores: storesNext, selectedStoreId: saved.id });
+        setStores(storesNext);
+        setSelectedStoreId(saved.id);
+        showToast(`${saved.name} の価格で計算するよ`);
+        return;
+      }
+      if (!supabase) return;
+      let saved = stores.find((s) => store.osm_id && s.osm_id === store.osm_id);
+      if (!saved) {
+        const { data, error } = await supabase
+          .from("supermarkets")
+          .insert({
+            name: store.name,
+            address: store.address ?? null,
+            lat: store.lat ?? null,
+            lon: store.lon ?? null,
+            osm_id: store.osm_id ?? null,
+          })
+          .select("*")
+          .single();
+        if (error) throw new Error(error.message);
+        saved = data as Supermarket;
+      }
+      await supabase
+        .from("app_settings")
+        .upsert({ id: 1, supermarket_name: saved.name, selected_supermarket_id: saved.id });
+      setSelectedStoreId(saved.id);
+      await fetchAll();
+      showToast(`${saved.name} の価格で計算するよ`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "店を選べなかったよ");
+    }
+  };
+
+  const updatePrice = async (ing: Ingredient, patch: Partial<Ingredient>) => {
+    if (!selectedStoreId) return;
+    const current =
+      storePrices.find((p) => p.name === ing.name) ??
+      ({ ...ing, supermarket_id: selectedStoreId } as Ingredient);
+    const next: Ingredient = {
+      ...current,
+      ...patch,
+      supermarket_id: selectedStoreId,
+      updated_at: new Date().toISOString(),
+    };
+    const nextList = [
+      ...storePrices.filter((p) => p.name !== ing.name),
+      next,
+    ];
+    setStorePrices(nextList);
+    if (isDemoMode) {
+      saveDemo({
+        storePrices: { ...demoRef.current.storePrices, [selectedStoreId]: nextList },
+      });
+      return;
+    }
+    if (!supabase) return;
+    await supabase.from("ingredient_prices").upsert(
+      {
+        supermarket_id: selectedStoreId,
+        name: next.name,
+        category: next.category,
+        unit: next.unit,
+        normal_price: next.normal_price,
+        sale_price: next.sale_price,
+        is_on_sale: next.is_on_sale,
+        updated_at: next.updated_at,
+      },
+      { onConflict: "supermarket_id,name" },
+    );
+  };
+
+  const priceRows = useMemo(() => {
+    const names = new Map<string, Ingredient>();
+    for (const i of SEED_INGREDIENTS) names.set(i.name, i);
+    for (const i of baseIngredients) names.set(i.name, i);
+    for (const i of storePrices) names.set(i.name, i);
+    return [...names.values()].sort((a, b) => a.category.localeCompare(b.category, "ja"));
+  }, [baseIngredients, storePrices]);
+
+  const handleAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const fn =
+      authMode === "login"
+        ? supabase.auth.signInWithPassword({ email: loginEmail, password: loginPassword })
+        : supabase.auth.signUp({ email: loginEmail, password: loginPassword });
+    const { error } = await fn;
+    if (error) showToast(error.message);
+    else showToast(authMode === "login" ? "ログインしたよ" : "登録したよ。確認メールが来たら開いてね");
+  };
+
+  // ---------- 表示 ----------
+  if (!authReady) {
+    return <div className="min-h-screen grid place-items-center bg-amber-50">読み込み中…</div>;
   }
 
-  const totalEstimatedCost = useMemo(
-    () => shoppingItems.reduce((sum, item) => sum + item.estimated_price, 0),
-    [shoppingItems]
+  if (!isDemoMode && !userEmail) {
+    return (
+      <main className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 px-4 py-10">
+        <div className="mx-auto max-w-md rounded-3xl bg-white p-6 shadow-sm border border-amber-100">
+          <div className="text-center">
+            <div className="text-5xl">🍚</div>
+            <h1 className="mt-2 text-xl font-bold text-stone-800">ふたりごはんプランナー</h1>
+            <p className="mt-1 text-sm text-stone-500">
+              ふたりで同じ献立と買い物リストを共有しよう
+            </p>
+          </div>
+          <form onSubmit={handleAuth} className="mt-6 space-y-3">
+            <input
+              type="email"
+              required
+              placeholder="メールアドレス"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3 py-2.5"
+            />
+            <input
+              type="password"
+              required
+              placeholder="パスワード"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3 py-2.5"
+            />
+            <button className="w-full rounded-xl bg-emerald-600 py-3 font-bold text-white">
+              {authMode === "login" ? "ログイン" : "新規登録"}
+            </button>
+          </form>
+          <button
+            onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
+            className="mt-3 w-full text-center text-sm text-emerald-700 underline"
+          >
+            {authMode === "login" ? "はじめての人はこちら（新規登録）" : "ログインはこちら"}
+          </button>
+          <p className="mt-4 text-xs leading-relaxed text-stone-400">
+            共有できるのは、登録された2人のアカウントだけだよ。
+          </p>
+          {toast && <p className="mt-3 rounded-xl bg-stone-800 px-3 py-2 text-center text-sm text-white">{toast}</p>}
+        </div>
+      </main>
+    );
+  }
+
+  const renderRecipeCard = (recipe: Recipe, opts?: { inPlan?: boolean }) => {
+    const cost = costOf(recipe);
+    const isFav = favorites.includes(recipe.id) || favorites.includes(`seed:${recipe.title}`);
+    const expanded = expandedId === recipe.id;
+    const inBudget = cost.total <= perDayBudget;
+    return (
+      <article
+        key={recipe.id}
+        className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm"
+      >
+        <div className="flex items-start gap-3">
+          {recipe.image_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={recipe.image_url}
+              alt=""
+              className="h-16 w-16 shrink-0 rounded-2xl object-cover"
+            />
+          ) : (
+            <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-100 to-rose-100 text-3xl">
+              {recipe.emoji ?? "🍽️"}
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-bold leading-snug text-stone-800">{recipe.title}</h3>
+              <button
+                aria-label="お気に入り"
+                onClick={() => toggleFavorite(recipe)}
+                className={`shrink-0 rounded-full p-1.5 ${isFav ? "text-rose-500" : "text-stone-300"}`}
+              >
+                <Heart className="h-6 w-6" fill={isFav ? "currentColor" : "none"} />
+              </button>
+            </div>
+            <p className="mt-0.5 text-xs text-stone-500">
+              {recipe.category} ・ {recipe.cook_time}分 ・ 2人分
+              {recipe.source_name ? ` ・ ${recipe.source_name}` : ""}
+            </p>
+            {recipe.items.length > 0 ? (
+              <p className="mt-1.5">
+                <span className="text-lg font-extrabold text-emerald-700">
+                  約{cost.total.toLocaleString()}円
+                </span>
+                <span
+                  className={`ml-2 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    inBudget ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-600"
+                  }`}
+                >
+                  {inBudget ? "1日予算内" : "1日予算オーバー"}
+                </span>
+                {cost.saleCount > 0 && (
+                  <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700">
+                    特売{cost.saleCount}品
+                  </span>
+                )}
+              </p>
+            ) : (
+              <p className="mt-1.5 text-sm font-bold text-amber-600">
+                材料未入力（作りたいリスト）
+              </p>
+            )}
+            <p className="text-[11px] text-stone-400">
+              {selectedStore?.name ?? "いつものスーパー"}の価格 ・ {formatDate(cost.latestUpdatedAt)}
+              {cost.estimated ? " ・ 一部は平均価格の概算" : ""}
+            </p>
+          </div>
+        </div>
+
+        {expanded && recipe.items.length > 0 && (
+          <ul className="mt-3 space-y-1 rounded-2xl bg-amber-50 p-3 text-sm">
+            {cost.lines.map((line, i) => (
+              <li key={i} className="flex justify-between">
+                <span>
+                  {line.item.name} {line.item.amount}
+                  {line.item.unit}
+                  {line.info.isSale && <span className="ml-1 text-xs font-bold text-amber-600">特売</span>}
+                  {line.info.estimated && <span className="ml-1 text-xs text-stone-400">概算</span>}
+                </span>
+                <span className="font-semibold">{line.cost}円</span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="mt-3 flex flex-wrap gap-2">
+          {!opts?.inPlan && recipe.items.length > 0 && (
+            <button
+              onClick={() => chooseForPlan(recipe)}
+              className="rounded-full bg-emerald-600 px-3.5 py-1.5 text-sm font-bold text-white"
+            >
+              これにする
+            </button>
+          )}
+          {recipe.items.length > 0 && (
+            <button
+              onClick={() => setExpandedId(expanded ? null : recipe.id)}
+              className="rounded-full border border-stone-200 px-3.5 py-1.5 text-sm font-semibold text-stone-600"
+            >
+              {expanded ? "材料を閉じる" : "材料と内訳"}
+            </button>
+          )}
+          {recipe.source_url ? (
+            <a
+              href={recipe.source_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-full border border-stone-200 px-3.5 py-1.5 text-sm font-semibold text-stone-600"
+            >
+              元のレシピ <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          ) : (
+            <a
+              href={cookpadSearchUrl(recipe.title)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-full border border-stone-200 px-3.5 py-1.5 text-sm font-semibold text-stone-600"
+            >
+              クックパッドで見る <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const linkForm = (
+    <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+      <h2 className="flex items-center gap-1.5 font-bold text-stone-700">
+        <Link2 className="h-4 w-4 text-emerald-600" /> リンクからレシピ追加
+      </h2>
+      <p className="mt-1 text-xs text-stone-500">
+        クックパッドやレシピサイト、InstagramリールのURLを貼ってね。材料が取れるサイトは自動で入るよ。
+      </p>
+      <div className="mt-3 flex gap-2">
+        <input
+          value={linkUrl}
+          onChange={(e) => setLinkUrl(e.target.value)}
+          placeholder="https://…"
+          inputMode="url"
+          className="min-w-0 flex-1 rounded-xl border border-stone-300 px-3 py-2 text-sm"
+        />
+        <button
+          onClick={importLink}
+          disabled={importing}
+          className="shrink-0 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+        >
+          {importing ? "取り込み中…" : "取り込む"}
+        </button>
+      </div>
+      {linkDraft && (
+        <div className="mt-3 space-y-2 rounded-2xl bg-amber-50 p-3">
+          {linkDraft.note && <p className="text-xs text-stone-500">{linkDraft.note}</p>}
+          <input
+            value={linkDraft.title}
+            onChange={(e) => setLinkDraft({ ...linkDraft, title: e.target.value })}
+            placeholder="料理名"
+            className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+          />
+          <textarea
+            value={linkDraft.ingredientText}
+            onChange={(e) => setLinkDraft({ ...linkDraft, ingredientText: e.target.value })}
+            placeholder={"材料（1行に1つ）\n例：鶏もも肉 300g\n玉ねぎ 1個"}
+            rows={4}
+            className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+          />
+          <div className="flex gap-2">
+            <button
+              onClick={saveLinkRecipe}
+              className="flex-1 rounded-xl bg-rose-500 py-2.5 text-sm font-bold text-white"
+            >
+              保存する
+            </button>
+            <button
+              onClick={() => setLinkDraft(null)}
+              className="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-600"
+            >
+              やめる
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 
   return (
-    <div className="min-h-screen bg-stone-50 text-stone-800 pb-24 max-w-md mx-auto shadow-sm">
-      {/* ヘッダー */}
-      <header className="bg-emerald-600 text-white px-4 py-4 sticky top-0 z-10 shadow">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <ChefHat className="w-6 h-6" />
-            <h1 className="font-bold text-lg">ふたりごはんプランナー</h1>
+    <div className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 pb-28 text-stone-800">
+      <div className="mx-auto max-w-md">
+        <header className="sticky top-0 z-10 bg-emerald-600 px-4 py-4 text-white shadow">
+          <div className="flex items-center justify-between">
+            <h1 className="flex items-center gap-2 text-lg font-bold">
+              <ChefHat className="h-6 w-6" /> ふたりごはんプランナー
+            </h1>
+            <span className="flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-1 text-xs">
+              <Users className="h-3.5 w-3.5" />
+              {isDemoMode ? "デモモード" : "リアルタイム同期中"}
+            </span>
           </div>
-          <span className="text-xs bg-emerald-700 px-2.5 py-1 rounded-full flex items-center gap-1">
-            <Users className="w-3.5 h-3.5" /> リアルタイム同期中
-          </span>
-        </div>
-
-        {/* いつものスーパー設定バー */}
-        <div className="mt-2 flex items-center gap-2 text-sm bg-emerald-700/60 px-3 py-1.5 rounded-lg">
-          <Store className="w-4 h-4 shrink-0" />
-          {editingSuper ? (
-            <input
-              value={supermarketName}
-              onChange={(e) => setSupermarketName(e.target.value)}
-              onBlur={saveSupermarketName}
-              onKeyDown={(e) => e.key === 'Enter' && saveSupermarketName()}
-              autoFocus
-              className="bg-white text-stone-900 px-2 py-0.5 rounded text-sm w-full"
-            />
-          ) : (
-            <button onClick={() => setEditingSuper(true)} className="text-left w-full truncate">
-              基準スーパー：<span className="font-semibold underline">{supermarketName}</span>（タップで変更）
-            </button>
+          <button
+            onClick={() => setTab("super")}
+            className="mt-2 flex w-full items-center gap-2 rounded-lg bg-emerald-700/60 px-3 py-1.5 text-left text-sm"
+          >
+            <Store className="h-4 w-4 shrink-0" />
+            <span className="truncate">
+              基準スーパー：<span className="font-semibold underline">{selectedStore?.name ?? "未選択"}</span>
+              （タップで変更）
+            </span>
+          </button>
+          {isDemoMode && (
+            <p className="mt-2 text-[11px] text-emerald-100">
+              Supabase未接続のため、この端末だけに保存されるデモ表示だよ
+            </p>
           )}
-        </div>
-      </header>
+          {notice && <p className="mt-2 rounded-lg bg-rose-500/90 px-3 py-2 text-xs">{notice}</p>}
+        </header>
 
-      {/* メインコンテンツ */}
-      <main className="p-4 space-y-4">
-        {tab === 'plan' && (
-          <>
-            {/* 予算入力カード */}
-            <section className="bg-white p-4 rounded-2xl shadow-sm border border-stone-200 space-y-3">
-              <h2 className="font-bold text-stone-700 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-amber-500" /> 予算から献立を自動作成
-              </h2>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs text-stone-500 block mb-1">今回の予算（円）</label>
-                  <input
-                    type="number"
-                    step={100}
-                    value={budget}
-                    onChange={(e) => setBudget(Number(e.target.value))}
-                    className="w-full border border-stone-300 rounded-xl px-3 py-2 font-bold text-lg text-emerald-700"
-                  />
+        <main className="space-y-4 p-4">
+          {tab === "candidates" && (
+            <>
+              <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <h2 className="flex items-center gap-1.5 font-bold text-stone-700">
+                  <Sparkles className="h-4 w-4 text-amber-500" /> 予算で献立候補を探す
+                </h2>
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-stone-500">予算（円）</span>
+                    <input
+                      type="number"
+                      step={100}
+                      value={budget}
+                      onChange={(e) => setBudget(Number(e.target.value))}
+                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-lg font-bold text-emerald-700"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-stone-500">何日分？（2人分）</span>
+                    <select
+                      value={days}
+                      onChange={(e) => setDays(Number(e.target.value))}
+                      className="w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 font-semibold"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+                        <option key={d} value={d}>
+                          {d}日分
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
-                <div>
-                  <label className="text-xs text-stone-500 block mb-1">何日分の献立？</label>
-                  <select
-                    value={days}
-                    onChange={(e) => setDays(Number(e.target.value))}
-                    className="w-full border border-stone-300 rounded-xl px-3 py-2.5 font-semibold bg-white"
+                <p className="mt-2 text-xs text-stone-500">
+                  1日あたり約{perDayBudget.toLocaleString()}円で探すよ
+                </p>
+                <input
+                  value={fridge}
+                  onChange={(e) => setFridge(e.target.value)}
+                  placeholder="冷蔵庫にある食材（例：玉ねぎ、卵）"
+                  className="mt-2 w-full rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                />
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {CATEGORIES.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setCategory(c)}
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        category === c ? "bg-emerald-600 text-white" : "bg-stone-100 text-stone-600"
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setOnlyFavorites((v) => !v)}
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      onlyFavorites ? "bg-rose-500 text-white" : "bg-stone-100 text-stone-600"
+                    }`}
                   >
-                    {[1, 2, 3, 4, 5, 7].map((d) => (
-                      <option key={d} value={d}>
-                        {d}日分（2人前）
-                      </option>
-                    ))}
+                    ❤️ お気に入りだけ
+                  </button>
+                  <select
+                    value={maxTime}
+                    onChange={(e) => setMaxTime(Number(e.target.value))}
+                    className="rounded-full bg-stone-100 px-2 py-1 text-xs font-bold text-stone-600"
+                  >
+                    <option value={15}>15分以内</option>
+                    <option value={30}>30分以内</option>
+                    <option value={60}>時間は気にしない</option>
                   </select>
                 </div>
-              </div>
-
-              <div>
-                <label className="text-xs text-stone-500 block mb-1">冷蔵庫にある食材（予算から除外）</label>
-                <input
-                  type="text"
-                  placeholder="例：玉ねぎ, 卵"
-                  value={fridgeMemo}
-                  onChange={(e) => setFridgeMemo(e.target.value)}
-                  className="w-full border border-stone-300 rounded-xl px-3 py-2 text-sm"
-                />
-              </div>
-
-              <button
-                onClick={generatePlanFromBudget}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold py-3 rounded-xl shadow transition flex items-center justify-center gap-2"
-              >
-                <Sparkles className="w-4 h-4" /> {supermarketName}の価格で献立を作る
-              </button>
-            </section>
-
-            {/* 作成された献立一覧 */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="font-bold text-stone-700">共有中の献立リスト</h3>
-                <span className="text-xs font-semibold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
-                  買い物目安：約{totalEstimatedCost.toLocaleString()}円
-                </span>
-              </div>
-
-              {mealPlans.length === 0 ? (
-                <p className="text-sm text-stone-400 text-center py-8 bg-white rounded-2xl border border-dashed">
-                  上のボタンから予算を入れて献立を作成してください
-                </p>
-              ) : (
-                mealPlans.map((plan) => {
-                  const recipe = recipes.find((r) => r.id === plan.recipe_id);
-                  return (
-                    <div
-                      key={plan.id}
-                      className="bg-white p-3.5 rounded-2xl shadow-sm border border-stone-200 flex items-center justify-between gap-3"
-                    >
-                      <div>
-                        <span className="text-xs font-bold text-emerald-600">{plan.day_label}</span>
-                        <h4 className="font-bold text-stone-800">{recipe?.title}</h4>
-                        <p className="text-xs text-stone-500 mt-0.5">
-                          材料：{recipe?.items.map((i) => `${i.name}(${i.amount}${i.unit})`).join(' / ')}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => cycleAssignee(plan)}
-                        className={`shrink-0 text-xs font-bold px-3 py-1.5 rounded-full border ${
-                          plan.assignee === '旦那担当'
-                            ? 'bg-sky-50 text-sky-700 border-sky-200'
-                            : plan.assignee === '私担当'
-                            ? 'bg-rose-50 text-rose-700 border-rose-200'
-                            : 'bg-amber-50 text-amber-700 border-amber-200'
-                        }`}
-                      >
-                        {plan.assignee}
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </section>
-          </>
-        )}
-
-        {tab === 'shop' && (
-          <section className="space-y-3">
-            <div className="bg-white p-4 rounded-2xl shadow-sm border border-stone-200 flex items-center justify-between">
-              <div>
-                <p className="text-xs text-stone-500">{supermarketName} 買い物目安</p>
-                <p className="text-2xl font-extrabold text-emerald-700">
-                  約 {totalEstimatedCost.toLocaleString()} <span className="text-sm font-normal">円</span>
-                </p>
-              </div>
-              <button
-                onClick={copyForLine}
-                className="bg-[#06C755] text-white text-xs font-bold px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 shadow-sm"
-              >
-                <Share2 className="w-4 h-4" /> LINE用にコピー
-              </button>
-            </div>
-
-            {copiedToast && (
-              <div className="bg-stone-800 text-white text-xs text-center py-2 rounded-xl">
-                LINE送信用の献立＆買い物リストをコピーしました！
-              </div>
-            )}
-
-            <div className="bg-white rounded-2xl shadow-sm border border-stone-200 divide-y">
-              {shoppingItems.length === 0 ? (
-                <p className="text-sm text-stone-400 text-center py-8">買い物リストはまだ空です</p>
-              ) : (
-                shoppingItems.map((item) => (
+                <div className="mt-3 flex gap-2">
                   <button
-                    key={item.id}
-                    onClick={() => toggleShoppingCheck(item)}
-                    className="w-full p-3.5 flex items-center justify-between text-left hover:bg-stone-50 transition"
+                    onClick={generateDraft}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 font-bold text-white shadow"
                   >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`w-6 h-6 rounded-full border-2 flex items-center justify-center ${
-                          item.checked ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-stone-300'
-                        }`}
-                      >
-                        {item.checked && <Check className="w-4 h-4" />}
-                      </div>
-                      <div>
-                        <p className={`font-bold ${item.checked ? 'line-through text-stone-400' : 'text-stone-800'}`}>
-                          {item.name}
-                        </p>
-                        <p className="text-xs text-stone-400">
-                          {item.category} ・ {item.amount_text}
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-sm font-semibold text-stone-600">約{item.estimated_price}円</span>
+                    <Sparkles className="h-4 w-4" /> {days}日分の献立を作る
                   </button>
-                ))
-              )}
-            </div>
-          </section>
-        )}
+                  <button
+                    onClick={() => setShuffleSeed((s) => s + 1)}
+                    className="flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-3 text-sm font-bold text-stone-600"
+                  >
+                    <Shuffle className="h-4 w-4" /> シャッフル
+                  </button>
+                </div>
+              </section>
 
-        {tab === 'super' && (
-          <section className="space-y-4">
-            <div className="bg-white p-4 rounded-2xl shadow-sm border border-stone-200">
-              <h2 className="font-bold text-stone-700 mb-2">{supermarketName}の食材価格マスタ</h2>
-              <p className="text-xs text-stone-500 mb-3">
-                「特売中」をタップしてONにすると、予算献立の自動計算で優先的に選ばれます。
+              <p className="text-sm font-bold text-stone-600">
+                候補 {candidates.length}品（予算内を先に表示）
               </p>
+              {candidates.map(({ recipe }) => renderRecipeCard(recipe))}
+              {candidates.length === 0 && (
+                <p className="rounded-3xl border border-dashed bg-white py-8 text-center text-sm text-stone-400">
+                  候補がないよ。予算や条件をゆるめてみてね
+                </p>
+              )}
+              {linkForm}
+            </>
+          )}
 
-              <div className="divide-y">
-                {ingredients.map((ing) => (
-                  <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-bold text-sm">{ing.name}</p>
-                      <p className="text-xs text-stone-400">
-                        {ing.category} / {ing.unit}あたり
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        defaultValue={ing.normal_price}
-                        onBlur={(e) => updateNormalPrice(ing, Number(e.target.value))}
-                        className="w-16 border border-stone-300 rounded-lg px-2 py-1 text-right text-sm font-semibold"
-                      />
-                      <span className="text-xs">円</span>
+          {tab === "plan" && (
+            <>
+              <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-stone-700">献立プラン（{days}日分・2人分）</h2>
+                  <span className="text-sm font-bold text-emerald-700">
+                    約{draftTotal.toLocaleString()}円
+                  </span>
+                </div>
+                <div className="mt-2 h-3 overflow-hidden rounded-full bg-stone-100">
+                  <div
+                    className={`h-full rounded-full ${draftTotal <= budget ? "bg-emerald-500" : "bg-rose-500"}`}
+                    style={{ width: `${Math.min(100, budget ? (draftTotal / budget) * 100 : 0)}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-xs text-stone-500">
+                  予算{budget.toLocaleString()}円
+                  {draftTotal <= budget
+                    ? ` ・ あと約${(budget - draftTotal).toLocaleString()}円使えるよ`
+                    : ` ・ 約${(draftTotal - budget).toLocaleString()}円オーバー`}
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    onClick={generateDraft}
+                    className="flex-1 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white"
+                  >
+                    自動で作る
+                  </button>
+                  <button
+                    onClick={shuffleDraft}
+                    className="flex items-center gap-1 rounded-xl border border-stone-200 px-3 py-2.5 text-sm font-bold text-stone-600"
+                  >
+                    <Shuffle className="h-4 w-4" /> シャッフル
+                  </button>
+                </div>
+              </section>
+
+              {draftPlan.length === 0 && plans.length === 0 && (
+                <p className="rounded-3xl border border-dashed bg-white py-8 text-center text-sm text-stone-400">
+                  候補タブから「これにする」を押すか、自動で作ってね
+                </p>
+              )}
+              {draftPlan.map((recipe, i) => (
+                <div key={`${recipe.title}-${i}`}>
+                  <div className="mb-1 flex items-center justify-between px-1">
+                    <span className="text-xs font-bold text-emerald-700">
+                      {i + 1}日目 ・ {ASSIGNEES[i % 2]}
+                    </span>
+                    <button
+                      onClick={() => swapDay(i)}
+                      className="flex items-center gap-1 text-xs font-bold text-stone-500"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> この日だけ入れ替え
+                    </button>
+                  </div>
+                  {renderRecipeCard(recipe, { inPlan: true })}
+                </div>
+              ))}
+              {draftPlan.length > 0 && (
+                <button
+                  onClick={savePlan}
+                  className="w-full rounded-2xl bg-rose-500 py-3.5 font-bold text-white shadow"
+                >
+                  この献立と買い物リストをふたりで共有する
+                </button>
+              )}
+
+              {plans.length > 0 && (
+                <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                  <h3 className="font-bold text-stone-700">共有中の献立</h3>
+                  <ul className="mt-2 space-y-1.5 text-sm">
+                    {plans.map((p) => {
+                      const rec = allRecipes.find((r) => r.id === p.recipe_id);
+                      return (
+                        <li key={p.id} className="flex justify-between">
+                          <span>
+                            {p.day_label}：{rec?.title ?? "未定"}
+                          </span>
+                          <span className="text-xs text-stone-400">{p.assignee}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+
+          {tab === "favorites" && (
+            <>
+              <h2 className="px-1 font-bold text-stone-700">❤️ ふたりのお気に入り</h2>
+              {favoriteRecipes.length === 0 && (
+                <p className="rounded-3xl border border-dashed bg-white py-8 text-center text-sm text-stone-400">
+                  候補カードのハートを押すと、ここに保存されるよ
+                </p>
+              )}
+              {favoriteRecipes.map((r) => renderRecipeCard(r))}
+              <h2 className="px-1 pt-2 font-bold text-stone-700">🔖 作りたいリスト（材料未入力）</h2>
+              {wantList.length === 0 && (
+                <p className="rounded-3xl border border-dashed bg-white py-6 text-center text-sm text-stone-400">
+                  リンクを追加すると、ここにたまるよ
+                </p>
+              )}
+              {wantList.map((r) => renderRecipeCard(r))}
+              {linkForm}
+            </>
+          )}
+
+          {tab === "shop" && (
+            <>
+              <section className="flex items-center justify-between rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <div>
+                  <p className="text-xs text-stone-500">
+                    {selectedStore?.name ?? "いつものスーパー"} 買い物目安
+                  </p>
+                  <p className="text-2xl font-extrabold text-emerald-700">
+                    約{shoppingTotal.toLocaleString()}
+                    <span className="text-sm font-normal">円</span>
+                  </p>
+                  <p className="text-[11px] text-stone-400">
+                    未購入 約
+                    {shopping
+                      .filter((i) => !i.checked)
+                      .reduce((s, i) => s + i.estimated_price, 0)
+                      .toLocaleString()}
+                    円
+                  </p>
+                </div>
+                <button
+                  onClick={copyForLine}
+                  className="flex items-center gap-1.5 rounded-xl bg-[#06C755] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm"
+                >
+                  <Share2 className="h-4 w-4" /> LINE用にコピー
+                </button>
+              </section>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setAllShopping(true)}
+                  className="flex-1 rounded-xl border border-stone-200 bg-white py-2 text-sm font-bold text-stone-600"
+                >
+                  全部購入済みにする
+                </button>
+                <button
+                  onClick={() => setAllShopping(false)}
+                  className="flex-1 rounded-xl border border-stone-200 bg-white py-2 text-sm font-bold text-stone-600"
+                >
+                  チェックを全部外す
+                </button>
+              </div>
+              {[...new Set(shopping.map((i) => i.category))].map((cat) => (
+                <section key={cat} className="overflow-hidden rounded-3xl border border-amber-100 bg-white shadow-sm">
+                  <h3 className="bg-amber-50 px-4 py-2 text-xs font-bold text-stone-500">{cat}</h3>
+                  <div className="divide-y">
+                    {shopping
+                      .filter((i) => i.category === cat)
+                      .map((item) => (
+                        <button
+                          key={item.id}
+                          onClick={() => toggleShopping(item)}
+                          className="flex w-full items-center justify-between p-3.5 text-left"
+                        >
+                          <span className="flex items-center gap-3">
+                            <span
+                              className={`grid h-6 w-6 place-items-center rounded-full border-2 ${
+                                item.checked
+                                  ? "border-emerald-500 bg-emerald-500 text-white"
+                                  : "border-stone-300 text-transparent"
+                              }`}
+                            >
+                              <Check className="h-4 w-4" />
+                            </span>
+                            <span>
+                              <span className={`block font-bold ${item.checked ? "text-stone-400 line-through" : ""}`}>
+                                {item.name}
+                              </span>
+                              <span className="block text-xs text-stone-400">{item.amount_text}</span>
+                            </span>
+                          </span>
+                          <span className="text-sm font-semibold text-stone-600">
+                            約{item.estimated_price}円
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                </section>
+              ))}
+              {shopping.length === 0 && (
+                <p className="rounded-3xl border border-dashed bg-white py-8 text-center text-sm text-stone-400">
+                  買い物リストはまだ空だよ。献立を共有すると作られるよ
+                </p>
+              )}
+            </>
+          )}
+
+          {tab === "super" && (
+            <>
+              <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <h2 className="flex items-center gap-1.5 font-bold text-stone-700">
+                  <MapPin className="h-4 w-4 text-emerald-600" /> 近くのスーパー
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-stone-500">
+                  位置情報から近くの店を最大6件出すよ。価格は店ごとにこのアプリへ登録してね
+                  （実店舗価格の自動配信はないので、店頭で直すのが確実だよ）。
+                </p>
+                <button
+                  onClick={findNearby}
+                  disabled={locating}
+                  className="mt-3 w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                >
+                  {locating ? "探してるよ…" : "近くのスーパーを探す"}
+                </button>
+                <div className="mt-3 space-y-2">
+                  {nearby.map((s) => (
+                    <button
+                      key={s.id}
+                      onClick={() => selectStore(s)}
+                      className="flex w-full items-center justify-between rounded-2xl border border-stone-200 px-3 py-2.5 text-left"
+                    >
+                      <span>
+                        <span className="block text-sm font-bold">{s.name}</span>
+                        <span className="block text-xs text-stone-400">{s.address}</span>
+                      </span>
+                      <span className="text-xs font-bold text-emerald-700">
+                        {s.distance_m != null ? `約${s.distance_m}m` : ""}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    value={newStoreName}
+                    onChange={(e) => setNewStoreName(e.target.value)}
+                    placeholder="店名を手入力"
+                    className="min-w-0 flex-1 rounded-xl border border-stone-300 px-3 py-2 text-sm"
+                  />
+                  <button
+                    onClick={() => {
+                      if (!newStoreName.trim()) return;
+                      selectStore({ id: uid(), name: newStoreName.trim() });
+                      setNewStoreName("");
+                    }}
+                    className="flex shrink-0 items-center gap-1 rounded-xl border border-stone-200 px-3 py-2 text-sm font-bold text-stone-600"
+                  >
+                    <Plus className="h-4 w-4" /> 追加
+                  </button>
+                </div>
+                {stores.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {stores.map((s) => (
                       <button
-                        onClick={() => toggleSale(ing)}
-                        className={`text-xs font-bold px-2.5 py-1 rounded-lg ${
-                          ing.is_on_sale ? 'bg-amber-500 text-white' : 'bg-stone-100 text-stone-500'
+                        key={s.id}
+                        onClick={() => selectStore(s)}
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          s.id === selectedStoreId
+                            ? "bg-emerald-600 text-white"
+                            : "bg-stone-100 text-stone-600"
                         }`}
                       >
-                        {ing.is_on_sale ? `特売 ${ing.sale_price}円` : '通常'}
+                        {s.name}
                       </button>
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
+                )}
+              </section>
 
-            {/* 食材追加フォーム */}
-            <form
-              onSubmit={addIngredient}
-              className="bg-white p-4 rounded-2xl shadow-sm border border-stone-200 space-y-2.5"
-            >
-              <h3 className="font-bold text-sm text-stone-700 flex items-center gap-1">
-                <Plus className="w-4 h-4" /> よく買う食材を追加
-              </h3>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  placeholder="食材名（例：にんじん）"
-                  value={newIngName}
-                  onChange={(e) => setNewIngName(e.target.value)}
-                  className="border rounded-xl px-3 py-2 text-sm"
-                />
-                <select
-                  value={newIngCat}
-                  onChange={(e) => setNewIngCat(e.target.value)}
-                  className="border rounded-xl px-3 py-2 text-sm bg-white"
+              <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <h2 className="font-bold text-stone-700">
+                  {selectedStore?.name ?? "スーパー"}の価格
+                </h2>
+                <p className="mt-1 text-xs text-stone-500">
+                  価格をタップして直すと、その場で保存されるよ。「特売」をONにすると候補で優先されるよ。
+                </p>
+                <div className="mt-2 divide-y">
+                  {priceRows.map((ing) => {
+                    const info = resolvePrice(ing.name, storePrices, baseIngredients);
+                    const row =
+                      storePrices.find((p) => p.name === ing.name) ?? ing;
+                    return (
+                      <div key={ing.name} className="flex items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-bold">{ing.name}</p>
+                          <p className="text-[11px] text-stone-400">
+                            {ing.category} / {ing.unit}あたり ・ {formatDate(info.updatedAt)}
+                            {info.estimated ? "（平均価格）" : ""}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <input
+                            type="number"
+                            defaultValue={row.normal_price}
+                            key={`${ing.name}-${row.normal_price}-${selectedStoreId}`}
+                            onBlur={(e) =>
+                              updatePrice(ing, { normal_price: Number(e.target.value) || row.normal_price })
+                            }
+                            className="w-16 rounded-lg border border-stone-300 px-2 py-1 text-right text-sm font-semibold"
+                          />
+                          <span className="text-xs">円</span>
+                          <button
+                            onClick={() =>
+                              updatePrice(ing, {
+                                is_on_sale: !row.is_on_sale,
+                                sale_price:
+                                  row.sale_price ?? Math.round(row.normal_price * 0.8),
+                              })
+                            }
+                            className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                              row.is_on_sale ? "bg-amber-500 text-white" : "bg-stone-100 text-stone-500"
+                            }`}
+                          >
+                            {row.is_on_sale ? `特売 ${row.sale_price}円` : "通常"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+              {!isDemoMode && userEmail && (
+                <button
+                  onClick={() => supabase?.auth.signOut()}
+                  className="w-full py-2 text-center text-sm text-stone-400 underline"
                 >
-                  <option>野菜・果物</option>
-                  <option>お肉・お魚</option>
-                  <option>卵・乳製品・大豆</option>
-                  <option>調味料・その他</option>
-                </select>
-                <input
-                  placeholder="単位（例：1本, 100g）"
-                  value={newIngUnit}
-                  onChange={(e) => setNewIngUnit(e.target.value)}
-                  className="border rounded-xl px-3 py-2 text-sm"
-                />
-                <input
-                  type="number"
-                  placeholder="目安価格（円）"
-                  value={newIngPrice}
-                  onChange={(e) => setNewIngPrice(e.target.value)}
-                  className="border rounded-xl px-3 py-2 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full bg-stone-800 text-white text-sm font-bold py-2.5 rounded-xl"
-              >
-                マスタに追加する
-              </button>
-            </form>
-          </section>
-        )}
-      </main>
-
-      {/* 下部ナビゲーションバー */}
-      <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-stone-200 flex justify-around py-2 z-20">
-        <button
-          onClick={() => setTab('plan')}
-          className={`flex flex-col items-center text-xs font-bold px-4 py-1 ${
-            tab === 'plan' ? 'text-emerald-600' : 'text-stone-400'
-          }`}
-        >
-          <Calendar className="w-5 h-5 mb-0.5" />
-          予算で献立
-        </button>
-        <button
-          onClick={() => setTab('shop')}
-          className={`flex flex-col items-center text-xs font-bold px-4 py-1 relative ${
-            tab === 'shop' ? 'text-emerald-600' : 'text-stone-400'
-          }`}
-        >
-          <ShoppingCart className="w-5 h-5 mb-0.5" />
-          買い物リスト
-          {shoppingItems.filter((i) => !i.checked).length > 0 && (
-            <span className="absolute top-0 right-2 bg-rose-500 text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center">
-              {shoppingItems.filter((i) => !i.checked).length}
-            </span>
+                  ログアウト（{userEmail}）
+                </button>
+              )}
+            </>
           )}
-        </button>
-        <button
-          onClick={() => setTab('super')}
-          className={`flex flex-col items-center text-xs font-bold px-4 py-1 ${
-            tab === 'super' ? 'text-emerald-600' : 'text-stone-400'
-          }`}
-        >
-          <Store className="w-5 h-5 mb-0.5" />
-          スーパー価格
-        </button>
-      </nav>
+        </main>
+
+        {toast && (
+          <div className="fixed bottom-24 left-1/2 z-20 -translate-x-1/2 rounded-full bg-stone-800 px-4 py-2 text-sm text-white shadow">
+            {toast}
+          </div>
+        )}
+
+        <nav className="fixed bottom-0 left-0 right-0 z-10 mx-auto flex max-w-md justify-around border-t border-amber-100 bg-white py-2">
+          {(
+            [
+              ["candidates", Sparkles, "候補"],
+              ["plan", Calendar, "献立"],
+              ["favorites", Heart, "お気に入り"],
+              ["shop", ShoppingCart, "買い物"],
+              ["super", Store, "スーパー"],
+            ] as const
+          ).map(([key, Icon, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className={`relative flex flex-col items-center px-3 text-xs font-bold ${
+                tab === key ? "text-emerald-600" : "text-stone-400"
+              }`}
+            >
+              <Icon className="mb-0.5 h-5 w-5" />
+              {label}
+              {key === "shop" && shopping.some((i) => !i.checked) && (
+                <span className="absolute right-1 top-0 grid h-4 w-4 place-items-center rounded-full bg-rose-500 text-[10px] text-white">
+                  {shopping.filter((i) => !i.checked).length}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }
