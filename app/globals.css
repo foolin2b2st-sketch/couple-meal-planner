@@ -7,4 +7,20 @@ body {
     "Hiragino Maru Gothic ProN", "Hiragino Sans", "Noto Sans JP", system-ui,
     sans-serif;
   -webkit-tap-highlight-color: transparent;
+  /* 全画面（standalone）起動時に引っ張って更新っぽくならないように */
+  overscroll-behavior-y: none;
+}
+
+/* PWA全画面時のセーフエリア（ノッチ/ホームインジケータ回避） */
+.safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+}
+.safe-bottom-nav {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+.safe-bottom-page {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 7rem);
+}
+.safe-bottom-toast {
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 6rem);
 }

@@ -17,6 +17,7 @@ import {
   Sparkles,
   Star,
   Store,
+  X,
 } from "lucide-react";
 import { knownFlyerLinks } from "@/lib/stores";
 import { isDemoMode, supabase } from "@/lib/supabase";
@@ -99,6 +100,53 @@ function PriceInput({
       }}
       className="w-16 rounded-lg border border-stone-300 px-2 py-1 text-right text-sm font-semibold"
     />
+  );
+}
+
+/**
+ * iPhone Safari向け「ホーム画面に追加」案内。
+ * 既にstandalone（ホーム画面から全画面）で開いているときと、
+ * 一度閉じたあとは出さない。iOS以外でも出さない。
+ */
+function InstallHint() {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    try {
+      const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
+      const isStandalone =
+        window.matchMedia("(display-mode: standalone)").matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true;
+      const dismissed = localStorage.getItem("install-hint-dismissed") === "1";
+      if (isIos && !isStandalone && !dismissed) setShow(true);
+    } catch {
+      // localStorageが使えない環境では案内を出さない
+    }
+  }, []);
+  if (!show) return null;
+  return (
+    <div className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs leading-relaxed text-emerald-900">
+      <Share2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+      <p className="min-w-0 flex-1">
+        アプリみたいに使えるよ。Safariの下の
+        <span className="font-bold">共有ボタン</span>から
+        <span className="font-bold">「ホーム画面に追加」</span>
+        を押すと、ホーム画面のアイコンから全画面で開けるよ。
+      </p>
+      <button
+        aria-label="案内を閉じる"
+        onClick={() => {
+          try {
+            localStorage.setItem("install-hint-dismissed", "1");
+          } catch {
+            // 保存できなくても閉じるだけはする
+          }
+          setShow(false);
+        }}
+        className="shrink-0 rounded-full p-1 text-emerald-700"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
   );
 }
 
@@ -986,7 +1034,10 @@ export default function CoupleMealPlanner() {
 
   if (!isDemoMode && !userEmail) {
     return (
-      <main className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 px-4 py-10">
+      <main
+        className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 px-4 pb-10"
+        style={{ paddingTop: "calc(env(safe-area-inset-top, 0px) + 2.5rem)" }}
+      >
         <div className="mx-auto max-w-md rounded-3xl bg-white p-6 shadow-sm border border-amber-100">
           <div className="text-center">
             <div className="text-5xl">🍚</div>
@@ -1026,6 +1077,9 @@ export default function CoupleMealPlanner() {
             共有できるのは、登録された2人のアカウントだけだよ。
           </p>
           {toast && <p className="mt-3 rounded-xl bg-stone-800 px-3 py-2 text-center text-sm text-white">{toast}</p>}
+        </div>
+        <div className="mx-auto mt-4 max-w-md">
+          <InstallHint />
         </div>
       </main>
     );
@@ -1222,9 +1276,9 @@ export default function CoupleMealPlanner() {
   );
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 pb-28 text-stone-800">
+    <div className="safe-bottom-page min-h-screen bg-gradient-to-b from-amber-50 to-rose-50 text-stone-800">
       <div className="mx-auto max-w-md">
-        <header className="sticky top-0 z-10 bg-emerald-600 px-3 py-2 text-white shadow">
+        <header className="safe-top sticky top-0 z-10 bg-emerald-600 px-3 pb-2 text-white shadow">
           <div className="flex items-center justify-between gap-2">
             <h1 className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-base font-bold leading-none">
               <ChefHat className="h-5 w-5 shrink-0" />
@@ -1264,6 +1318,7 @@ export default function CoupleMealPlanner() {
         </header>
 
         <main className="space-y-4 p-4">
+          <InstallHint />
           {tab === "candidates" && (
             <>
               <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
@@ -1808,12 +1863,12 @@ export default function CoupleMealPlanner() {
         </main>
 
         {toast && (
-          <div className="fixed bottom-24 left-1/2 z-20 -translate-x-1/2 rounded-full bg-stone-800 px-4 py-2 text-sm text-white shadow">
+          <div className="safe-bottom-toast fixed left-1/2 z-20 -translate-x-1/2 rounded-full bg-stone-800 px-4 py-2 text-sm text-white shadow">
             {toast}
           </div>
         )}
 
-        <nav className="fixed bottom-0 left-0 right-0 z-10 mx-auto flex max-w-md justify-around border-t border-amber-100 bg-white py-2">
+        <nav className="safe-bottom-nav fixed bottom-0 left-0 right-0 z-10 mx-auto flex max-w-md justify-around border-t border-amber-100 bg-white pt-2">
           {(
             [
               ["candidates", Sparkles, "候補"],
