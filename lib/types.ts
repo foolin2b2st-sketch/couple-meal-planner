@@ -37,6 +37,8 @@ export type Supermarket = {
   lon?: number | null;
   osm_id?: string | null;
   distance_m?: number;
+  is_favorite?: boolean | null; // よく使うお店（ふたり共通、005_favorite_stores.sql）
+  flyer_url?: string | null; // 自分で登録したチラシページのURL
 };
 
 export type MealPlan = {

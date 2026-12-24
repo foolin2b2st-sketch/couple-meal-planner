@@ -18,6 +18,9 @@ alter table public.supermarkets add column if not exists address text;
 alter table public.supermarkets add column if not exists lat double precision;
 alter table public.supermarkets add column if not exists lon double precision;
 alter table public.supermarkets add column if not exists osm_id text;
+-- よく使うお店とチラシリンク（詳細は 005_favorite_stores.sql）
+alter table public.supermarkets add column if not exists is_favorite boolean not null default false;
+alter table public.supermarkets add column if not exists flyer_url text;
 create unique index if not exists supermarkets_osm_id_key
   on public.supermarkets (osm_id) where osm_id is not null;
 

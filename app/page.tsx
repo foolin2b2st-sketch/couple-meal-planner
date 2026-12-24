@@ -15,8 +15,10 @@ import {
   ShoppingCart,
   Shuffle,
   Sparkles,
+  Star,
   Store,
 } from "lucide-react";
+import { knownFlyerLinks } from "@/lib/stores";
 import { isDemoMode, supabase } from "@/lib/supabase";
 import { SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
 import {
@@ -234,6 +236,8 @@ export default function CoupleMealPlanner() {
       .on("postgres_changes", { event: "*", schema: "public", table: "ingredient_prices" }, () =>
         loadStorePrices(selectedStoreId),
       )
+      .on("postgres_changes", { event: "*", schema: "public", table: "supermarkets" }, fetchAll)
+      .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, fetchAll)
       .subscribe();
     return () => {
       supabase.removeChannel(channel);
@@ -735,47 +739,138 @@ export default function CoupleMealPlanner() {
     );
   };
 
+  /** 店を supermarkets に登録して返す（既にあればそれを使う）。基準スーパーは変えない */
+  const ensureStore = async (store: Supermarket): Promise<Supermarket | null> => {
+    if (isDemoMode) {
+      const exists = demoRef.current.stores.find(
+        (s) => s.id === store.id || (store.osm_id && s.osm_id === store.osm_id),
+      );
+      if (exists) return exists;
+      const saved = { ...store, id: uid() };
+      const storesNext = [...demoRef.current.stores, saved];
+      saveDemo({ stores: storesNext });
+      setStores(storesNext);
+      return saved;
+    }
+    if (!supabase) return null;
+    const existing = stores.find(
+      (s) => s.id === store.id || (store.osm_id && s.osm_id === store.osm_id),
+    );
+    if (existing) return existing;
+    const { data, error } = await supabase
+      .from("supermarkets")
+      .insert({
+        name: store.name,
+        address: store.address ?? null,
+        lat: store.lat ?? null,
+        lon: store.lon ?? null,
+        osm_id: store.osm_id ?? null,
+      })
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as Supermarket;
+  };
+
   const selectStore = async (store: Supermarket) => {
     try {
+      const saved = await ensureStore(store);
+      if (!saved) return;
       if (isDemoMode) {
-        const exists = demoRef.current.stores.find(
-          (s) => s.id === store.id || (store.osm_id && s.osm_id === store.osm_id),
-        );
-        const saved = exists ?? { ...store, id: uid() };
-        const storesNext = exists ? demoRef.current.stores : [...demoRef.current.stores, saved];
-        saveDemo({ stores: storesNext, selectedStoreId: saved.id });
-        setStores(storesNext);
+        saveDemo({ selectedStoreId: saved.id });
         setSelectedStoreId(saved.id);
-        showToast(`基準スーパーを${saved.name}にしたよ`);
-        return;
+      } else if (supabase) {
+        await supabase
+          .from("app_settings")
+          .upsert({ id: 1, supermarket_name: saved.name, selected_supermarket_id: saved.id });
+        setSelectedStoreId(saved.id);
+        await fetchAll();
       }
-      if (!supabase) return;
-      let saved = stores.find((s) => store.osm_id && s.osm_id === store.osm_id);
-      if (!saved) {
-        const { data, error } = await supabase
-          .from("supermarkets")
-          .insert({
-            name: store.name,
-            address: store.address ?? null,
-            lat: store.lat ?? null,
-            lon: store.lon ?? null,
-            osm_id: store.osm_id ?? null,
-          })
-          .select("*")
-          .single();
-        if (error) throw new Error(error.message);
-        saved = data as Supermarket;
-      }
-      await supabase
-        .from("app_settings")
-        .upsert({ id: 1, supermarket_name: saved.name, selected_supermarket_id: saved.id });
-      setSelectedStoreId(saved.id);
-      await fetchAll();
       showToast(`基準スーパーを${saved.name}にしたよ`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "店を選べなかったよ");
     }
   };
+
+  const isMissingColumnError = (message: string) =>
+    /is_favorite|flyer_url|column|schema cache/i.test(message);
+
+  /** よく使うお店の登録/解除（ふたり共通）。近くの店・手入力の店どちらでも可 */
+  const toggleFavoriteStore = async (store: Supermarket) => {
+    try {
+      const saved = await ensureStore(store);
+      if (!saved) return;
+      const next = !saved.is_favorite;
+      if (isDemoMode) {
+        const storesNext = demoRef.current.stores.map((s) =>
+          s.id === saved.id ? { ...s, is_favorite: next } : s,
+        );
+        saveDemo({ stores: storesNext });
+        setStores(storesNext);
+      } else if (supabase) {
+        const { error } = await supabase
+          .from("supermarkets")
+          .update({ is_favorite: next })
+          .eq("id", saved.id);
+        if (error) {
+          throw new Error(
+            isMissingColumnError(error.message)
+              ? "よく使うお店の保存にはSQL（005_favorite_stores.sql）の適用がいるよ"
+              : error.message,
+          );
+        }
+        await fetchAll();
+      }
+      showToast(next ? `${saved.name}をよく使うお店に入れたよ` : `${saved.name}をよく使うお店から外したよ`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "登録できなかったよ");
+    }
+  };
+
+  /** チラシページのURLを自分で登録する（公式/トクバイ等のリンク） */
+  const editFlyerUrl = async (store: Supermarket) => {
+    const input = window.prompt(
+      `${store.name}のチラシページのURLを貼ってね（空にすると消えるよ）`,
+      store.flyer_url ?? "",
+    );
+    if (input == null) return;
+    const url = input.trim();
+    if (url && !/^https?:\/\//.test(url)) {
+      showToast("URLは https:// から始まる形で入れてね");
+      return;
+    }
+    try {
+      if (isDemoMode) {
+        const storesNext = demoRef.current.stores.map((s) =>
+          s.id === store.id ? { ...s, flyer_url: url || null } : s,
+        );
+        saveDemo({ stores: storesNext });
+        setStores(storesNext);
+      } else if (supabase) {
+        const { error } = await supabase
+          .from("supermarkets")
+          .update({ flyer_url: url || null })
+          .eq("id", store.id);
+        if (error) {
+          throw new Error(
+            isMissingColumnError(error.message)
+              ? "チラシURLの保存にはSQL（005_favorite_stores.sql）の適用がいるよ"
+              : error.message,
+          );
+        }
+        await fetchAll();
+      }
+      showToast(url ? "チラシのリンクを登録したよ" : "チラシのリンクを消したよ");
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "保存できなかったよ");
+    }
+  };
+
+  const favoriteStores = stores.filter((s) => s.is_favorite);
+  const flyerLinksOf = (store: Supermarket) => [
+    ...(store.flyer_url ? [{ label: "登録したチラシ", url: store.flyer_url }] : []),
+    ...knownFlyerLinks(store).filter((l) => l.url !== store.flyer_url),
+  ];
 
   const updatePrice = async (ing: Ingredient, patch: Partial<Ingredient>) => {
     if (!selectedStoreId) return;
@@ -1469,6 +1564,76 @@ export default function CoupleMealPlanner() {
             <>
               <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
                 <h2 className="flex items-center gap-1.5 font-bold text-stone-700">
+                  <Star className="h-4 w-4 text-amber-500" /> よく使うお店
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-stone-500">
+                  ふたり共通で登録できるよ。チラシは公式ページやトクバイへのリンクで、
+                  価格は自動では取ってきてないよ。チラシを見ながら、下の価格欄に
+                  本物の値段を手入力してね。
+                </p>
+                {favoriteStores.length === 0 ? (
+                  <p className="mt-3 rounded-2xl border border-dashed border-stone-200 px-3 py-3 text-xs text-stone-400">
+                    まだ無いよ。下の近くのスーパーや登録済みのお店の☆を押すと入るよ。
+                    魚力みたいに検索に出ないお店は、店名を手入力して追加してから☆を押してね。
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {favoriteStores.map((s) => (
+                      <div key={s.id} className="rounded-2xl border border-stone-200 px-3 py-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-bold">{s.name}</span>
+                            {s.address && (
+                              <span className="block truncate text-xs text-stone-400">{s.address}</span>
+                            )}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              onClick={() => selectStore(s)}
+                              className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                                s.id === selectedStoreId
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-stone-100 text-stone-600"
+                              }`}
+                            >
+                              {s.id === selectedStoreId ? "基準のお店" : "基準にする"}
+                            </button>
+                            <button
+                              onClick={() => toggleFavoriteStore(s)}
+                              aria-label={`${s.name}をよく使うお店から外す`}
+                              className="rounded-lg bg-amber-100 p-1.5 text-amber-600"
+                            >
+                              <Star className="h-4 w-4 fill-current" />
+                            </button>
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {flyerLinksOf(s).map((l) => (
+                            <a
+                              key={l.url}
+                              href={l.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700"
+                            >
+                              <ExternalLink className="h-3 w-3" /> {l.label}
+                            </a>
+                          ))}
+                          <button
+                            onClick={() => editFlyerUrl(s)}
+                            className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-bold text-stone-500"
+                          >
+                            チラシURLを登録
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
+                <h2 className="flex items-center gap-1.5 font-bold text-stone-700">
                   <MapPin className="h-4 w-4 text-emerald-600" /> 近くのスーパー
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-stone-500">
@@ -1484,21 +1649,34 @@ export default function CoupleMealPlanner() {
                   {locating ? "探してるよ…" : "近くのスーパーを探す"}
                 </button>
                 <div className="mt-3 space-y-2">
-                  {nearby.map((s) => (
-                    <button
-                      key={s.id}
-                      onClick={() => selectStore(s)}
-                      className="flex w-full items-center justify-between rounded-2xl border border-stone-200 px-3 py-2.5 text-left"
-                    >
-                      <span>
-                        <span className="block text-sm font-bold">{s.name}</span>
-                        <span className="block text-xs text-stone-400">{s.address}</span>
-                      </span>
-                      <span className="text-xs font-bold text-emerald-700">
-                        {s.distance_m != null ? `約${s.distance_m}m` : ""}
-                      </span>
-                    </button>
-                  ))}
+                  {nearby.map((s) => {
+                    const registered = stores.find((r) => s.osm_id && r.osm_id === s.osm_id);
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex w-full items-center justify-between gap-2 rounded-2xl border border-stone-200 px-3 py-2.5"
+                      >
+                        <button onClick={() => selectStore(s)} className="min-w-0 flex-1 text-left">
+                          <span className="block truncate text-sm font-bold">{s.name}</span>
+                          <span className="block truncate text-xs text-stone-400">{s.address}</span>
+                        </button>
+                        <span className="shrink-0 text-xs font-bold text-emerald-700">
+                          {s.distance_m != null ? `約${s.distance_m}m` : ""}
+                        </span>
+                        <button
+                          onClick={() => toggleFavoriteStore(registered ?? s)}
+                          aria-label={`${s.name}をよく使うお店に登録`}
+                          className={`shrink-0 rounded-lg p-1.5 ${
+                            registered?.is_favorite
+                              ? "bg-amber-100 text-amber-600"
+                              : "bg-stone-100 text-stone-400"
+                          }`}
+                        >
+                          <Star className={`h-4 w-4 ${registered?.is_favorite ? "fill-current" : ""}`} />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div className="mt-3 flex gap-2">
                   <input
@@ -1521,17 +1699,27 @@ export default function CoupleMealPlanner() {
                 {stores.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-1.5">
                     {stores.map((s) => (
-                      <button
-                        key={s.id}
-                        onClick={() => selectStore(s)}
-                        className={`rounded-full px-3 py-1 text-xs font-bold ${
-                          s.id === selectedStoreId
-                            ? "bg-emerald-600 text-white"
-                            : "bg-stone-100 text-stone-600"
-                        }`}
-                      >
-                        {s.name}
-                      </button>
+                      <span key={s.id} className="flex items-center gap-0.5">
+                        <button
+                          onClick={() => selectStore(s)}
+                          className={`rounded-full px-3 py-1 text-xs font-bold ${
+                            s.id === selectedStoreId
+                              ? "bg-emerald-600 text-white"
+                              : "bg-stone-100 text-stone-600"
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                        <button
+                          onClick={() => toggleFavoriteStore(s)}
+                          aria-label={`${s.name}をよく使うお店に登録`}
+                          className={`rounded-full p-1 ${
+                            s.is_favorite ? "text-amber-500" : "text-stone-300"
+                          }`}
+                        >
+                          <Star className={`h-3.5 w-3.5 ${s.is_favorite ? "fill-current" : ""}`} />
+                        </button>
+                      </span>
                     ))}
                   </div>
                 )}
@@ -1544,8 +1732,23 @@ export default function CoupleMealPlanner() {
                     {priceLevel.label}のお店（概算）
                   </span>
                 </h2>
+                {selectedStore && flyerLinksOf(selectedStore).length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {flyerLinksOf(selectedStore).map((l) => (
+                      <a
+                        key={l.url}
+                        href={l.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700"
+                      >
+                        <ExternalLink className="h-3 w-3" /> {l.label}
+                      </a>
+                    ))}
+                  </div>
+                )}
                 <p className="mt-1 text-xs text-stone-500">
-                  価格をタップして直すと、その場で保存されるよ。店頭で特売を見たら
+                  チラシを見ながら、価格をタップして本物の値段に直してね。その場で保存されるよ。店頭で特売を見たら
                   「特売を手入力」から実際の特売価格を入れてね。手入力した特売だけ候補で優先されるよ。
                   「概算」と付いた価格は平均価格をお店の水準で調整した目安で、特売ではないよ。
                 </p>
