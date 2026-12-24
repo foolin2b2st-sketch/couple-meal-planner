@@ -3,43 +3,111 @@ import type { Ingredient, PriceInfo, Recipe, RecipeItem } from "./types";
 
 const seedByName = new Map(SEED_INGREDIENTS.map((i) => [i.name, i]));
 
+export type StorePriceLevel = {
+  /** 平均価格に掛ける係数（1 = 標準） */
+  factor: number;
+  /** 表示用の目安ラベル */
+  label: "安め" | "やや安め" | "標準" | "やや高め" | "高め";
+};
+
 /**
- * 価格の優先順位: 選択中の店舗価格 > ingredientsテーブル > 平均価格（概算）
+ * チェーン名から価格水準の目安を推定する。
+ * 実店舗価格ではなく、あくまで平均価格を補正する概算用の係数。
+ * 手入力で登録された実価格には掛けない（resolvePrice側で制御）。
+ */
+const STORE_LEVELS: { keywords: string[]; factor: number; label: StorePriceLevel["label"] }[] = [
+  // コンビニ（割高）
+  {
+    keywords: [
+      "セブン-イレブン", "セブンイレブン", "ローソン", "ファミリーマート",
+      "ミニストップ", "デイリーヤマザキ", "ニューデイズ", "newdays", "コンビニ",
+    ],
+    factor: 1.25,
+    label: "高め",
+  },
+  // 高級スーパー
+  {
+    keywords: [
+      "成城石井", "明治屋", "イータリー", "eataly", "紀ノ国屋", "クイーンズ伊勢丹",
+      "北野エース", "デパ地下", "伊勢丹", "高島屋", "三越", "松屋銀座",
+    ],
+    factor: 1.2,
+    label: "高め",
+  },
+  {
+    keywords: ["カルディ", "kaldi", "ナチュラルハウス", "ビオセボン", "ライフセントラル"],
+    factor: 1.12,
+    label: "やや高め",
+  },
+  // ディスカウント系
+  {
+    keywords: [
+      "業務スーパー", "オーケー", "okストア", "ロピア", "ジェーソン", "ドン・キホーテ",
+      "ドンキホーテ", "megaドンキ", "トライアル", "ラ・ムー", "ディオ", "サンディ",
+      "コストコ", "costco", "ビッグ・エー", "ビッグエー",
+    ],
+    factor: 0.87,
+    label: "安め",
+  },
+  {
+    keywords: ["まいばすけっと", "マックスバリュ", "万代", "コスモス", "ダイレックス", "ザ・ビッグ"],
+    factor: 0.94,
+    label: "やや安め",
+  },
+];
+
+export function storePriceLevel(storeName: string | null | undefined): StorePriceLevel {
+  if (!storeName) return { factor: 1, label: "標準" };
+  const normalized = storeName.replace(/[\s　]/g, "").toLowerCase();
+  for (const level of STORE_LEVELS) {
+    if (level.keywords.some((k) => normalized.includes(k.replace(/[\s　]/g, "").toLowerCase()))) {
+      return { factor: level.factor, label: level.label };
+    }
+  }
+  // イオン/ライフ/マルエツ/西友/サミット/エコス/マルフジ等の一般系・不明店は標準
+  return { factor: 1, label: "標準" };
+}
+
+/**
+ * 価格の優先順位: 選択中の店舗で手入力した実価格 > 平均価格（概算）
+ * 平均価格で補う分だけ、お店の価格水準係数（priceFactor）を掛ける。
+ * ingredientsテーブルの価格は店舗を特定しない基準価格なので平均価格側として扱う。
  */
 export function resolvePrice(
   name: string,
   storePrices: Ingredient[],
   baseIngredients: Ingredient[],
+  priceFactor = 1,
 ): PriceInfo {
   const store = storePrices.find((i) => i.name === name);
-  const base = baseIngredients.find((i) => i.name === name);
-  const hit = store ?? base;
-  if (hit) {
+  if (store) {
     const price =
-      hit.is_on_sale && hit.sale_price != null ? hit.sale_price : hit.normal_price;
+      store.is_on_sale && store.sale_price != null ? store.sale_price : store.normal_price;
     return {
       price,
-      unit: hit.unit,
-      category: hit.category,
-      isSale: hit.is_on_sale && hit.sale_price != null,
+      unit: store.unit,
+      category: store.category,
+      isSale: store.is_on_sale && store.sale_price != null,
       estimated: false,
-      updatedAt: hit.updated_at ?? null,
+      updatedAt: store.updated_at ?? null,
     };
   }
+  const base = baseIngredients.find((i) => i.name === name);
   const seed = seedByName.get(name);
-  if (seed) {
+  const avg = base ?? seed;
+  if (avg) {
     return {
-      price: seed.normal_price,
-      unit: seed.unit,
-      category: seed.category,
+      price: Math.max(1, Math.round(avg.normal_price * priceFactor)),
+      unit: avg.unit,
+      category: avg.category,
       isSale: false,
       estimated: true,
-      updatedAt: null,
+      updatedAt: base?.updated_at ?? null,
     };
   }
   // 未知の食材はざっくり150円として概算
   return {
-    price: 150,
+    price: Math.max(1, Math.round(150 * priceFactor)),
     unit: "1個",
     category: "その他",
     isSale: false,
@@ -83,9 +151,10 @@ export function recipeCost(
   storePrices: Ingredient[],
   baseIngredients: Ingredient[],
   fridgeNames: string[] = [],
+  priceFactor = 1,
 ): CostBreakdown {
   const lines = recipe.items.map((item) => {
-    const info = resolvePrice(item.name, storePrices, baseIngredients);
+    const info = resolvePrice(item.name, storePrices, baseIngredients, priceFactor);
     const inFridge = fridgeNames.some((f) => f && item.name.includes(f));
     return { item, info, cost: inFridge ? 0 : itemCost(item, info) };
   });

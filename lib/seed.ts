@@ -87,7 +87,7 @@ const r = (
   source_name,
 });
 
-// 基本レシピ33品（2人分の分量）
+// 基本レシピ36品（2人分の分量）
 // 画像は各レシピページ（source_url）のリンクプレビュー画像（og:image）。絵文字は画像が読めないときのフォールバック。
 export const SEED_RECIPES: Recipe[] = [
   r("鶏の照り焼き", "🍗", "https://asset.oceans-nadia.com/upload/save_image/26/268e505cc2bb653c0de95ad48acb815d?impolicy=cropwm&w=1200&h=630", "和食", 20, [["鶏もも肉", 300, "g"], ["長ねぎ", 1, "本"], ["米", 2, "合"]], "鶏肉を焼いて、しょうゆ・みりん・砂糖のタレをからめる", "https://oceans-nadia.com/user/47343/recipe/399105", "Nadia"),
@@ -123,12 +123,10 @@ export const SEED_RECIPES: Recipe[] = [
   r("サラダチキン丼", "🥗", "https://images.microcms-assets.io/assets/3834bb6c71eb4fdd912121537b20e72d/f30529af6db24d2090dddf5181743650/recipe_main_image_706506.jpg", "洋食", 15, [["鶏むね肉", 250, "g"], ["レタス", 1, "1/2個"], ["トマト", 1, "個"], ["卵", 2, "個"], ["米", 2, "合"]], "しっとり茹でた鶏むねを野菜とごはんにのせる", "https://park.ajinomoto.co.jp/recipe/card/706506/", "味の素パーク"),
   r("きのこの炊き込みご飯", "🍄", "https://www.ichibiki.co.jp/uploads/img_recipe_no_886-1-1.jpg", "和食", 40, [["米", 2, "合"], ["しめじ", 1, "パック"], ["えのき", 1, "袋"], ["にんじん", 1, "本"], ["油揚げ", 2, "枚"], ["鶏もも肉", 100, "g"]], "具材と一緒に炊飯する", "https://www.ichibiki.co.jp/recipe/no_886/", "イチビキ"),
   r("トーストと目玉焼きプレート", "🍞", "https://img.kewpie.co.jp/recipes_src/recipe/img/large/QP10006570_1L.jpg", "洋食", 10, [["食パン", 2, "枚"], ["卵", 2, "個"], ["レタス", 1, "1/2個"], ["トマト", 1, "個"], ["チーズ", 2, "枚"]], "トーストと目玉焼き、サラダを盛り合わせる", "https://www.kewpie.co.jp/recipes/recipe/QP10006570/", "キユーピー"),
+  r("豚こまと玉ねぎの甘辛生姜焼き", "🐷", "https://wp-assets.orangepage.net/wp-content/uploads/2026/11/11114819/20261111-030159766.jpg?w=600", "和食", 15, [["豚こま肉", 250, "g"], ["玉ねぎ", 1, "個"], ["米", 2, "合"]], "豚こまと玉ねぎを炒めて甘辛い生姜ダレをからめる", "https://orangepage.easycookme.com/recipes/305951", "オレンジページnet"),
+  r("豚もやしと豆腐のうま塩炒め", "🌱", "https://recipe.r10s.jp/recipe-space/d/strg/ctrl/3/121a0e82f09b0e7009fb2e29dcda2d901b0247f3.37.9.3.3.jpg?interpolation=lanczos-none&fit=around|716:716&crop=716:716;*,*", "中華", 10, [["豚こま肉", 150, "g"], ["もやし", 1, "袋"], ["豆腐", 1, "丁"], ["米", 2, "合"]], "豚肉ともやしを炒めて豆腐を加え、うま塩味に仕上げる", "https://recipe.rakuten.co.jp/recipe/1140053834/", "楽天レシピ"),
+  r("鶏むね肉とキャベツのガリバタ炒め", "🧄", "https://asset.oceans-nadia.com/upload/save_image/ef/ef7c679fa48f9d30cdfbc53896873248.jpeg?impolicy=cropwm&w=500&h=500", "和食", 15, [["鶏むね肉", 300, "g"], ["キャベツ", 1, "1/4個"], ["米", 2, "合"]], "鶏むね肉とキャベツを炒めてガーリックバターで仕上げる", "https://oceans-nadia.com/user/749006/recipe/460587", "Nadia"),
 ];
 
-// 画像が無いレシピ（リンク追加で取れなかった場合など）のカテゴリ別既定画像
-export const CATEGORY_IMAGES: Record<string, string> = {
-  和食: "https://images.microcms-assets.io/assets/3834bb6c71eb4fdd912121537b20e72d/06e7f699f581488e976317434fdd9d9c/recipe_main_image_708200.jpg",
-  中華: "https://image.delishkitchen.tv/recipe/371428128838385956/1.jpg?version=1779351423&w=920",
-  洋食: "https://image.delishkitchen.tv/recipe/563634595585589602/1.jpg?version=1754838002&w=920",
-  リンク: "https://cdn.sbfoods.co.jp/recipes/04842_l.jpg",
-};
+// 画像が無いレシピ（リンク追加で取れなかった場合など）は、関係ない料理の写真で
+// 代用せず絵文字で表示する（カテゴリ別既定画像は廃止）。

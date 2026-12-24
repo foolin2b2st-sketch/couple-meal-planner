@@ -18,14 +18,16 @@ import {
   Store,
 } from "lucide-react";
 import { isDemoMode, supabase } from "@/lib/supabase";
-import { CATEGORY_IMAGES, SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
+import { SEED_INGREDIENTS, SEED_RECIPES } from "@/lib/seed";
 import {
   cookpadSearchUrl,
   formatDate,
+  itemCost,
   parseFridge,
   parseIngredientLines,
   recipeCost,
   resolvePrice,
+  storePriceLevel,
 } from "@/lib/planner";
 import type {
   Ingredient,
@@ -63,6 +65,41 @@ const emptyDemo: DemoState = {
   selectedStoreId: "demo-store",
 };
 
+/** 数値入力用: 数字だけ残し、先頭ゼロを落とす（全部消して空欄にもできる） */
+const sanitizeDigits = (text: string) => text.replace(/[^0-9]/g, "").replace(/^0+(?=\d)/, "");
+
+/**
+ * 価格の手入力欄。入力中は文字列で保持するので0まで全部消せる。
+ * 空欄・未変更のまま離れたら保存せず元に戻す（概算表示を実価格として保存しないため）。
+ */
+function PriceInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (price: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      value={text}
+      onChange={(e) => setText(sanitizeDigits(e.target.value))}
+      onBlur={() => {
+        const parsed = Number(text);
+        if (!text || !Number.isFinite(parsed) || parsed <= 0 || parsed === value) {
+          setText(String(value));
+          return;
+        }
+        onCommit(parsed);
+      }}
+      className="w-16 rounded-lg border border-stone-300 px-2 py-1 text-right text-sm font-semibold"
+    />
+  );
+}
+
 export default function CoupleMealPlanner() {
   const [tab, setTab] = useState<Tab>("candidates");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -82,7 +119,9 @@ export default function CoupleMealPlanner() {
   const [shopping, setShopping] = useState<ShoppingItem[]>([]);
   const demoRef = useRef<DemoState>(emptyDemo);
 
-  const [budget, setBudget] = useState(3000);
+  // 入力中は文字列で保持（0まで全部消して打ち直せるように）。空欄は0円扱い
+  const [budgetText, setBudgetText] = useState("3000");
+  const budget = Number(budgetText) || 0;
   const [days, setDays] = useState(3);
   const [fridge, setFridge] = useState("");
   const [category, setCategory] = useState("すべて");
@@ -237,6 +276,9 @@ export default function CoupleMealPlanner() {
         items: r.items ?? [],
         steps: r.steps ?? [],
         image_url: r.image_url || seed?.image_url || null,
+        source_url: r.source_url || seed?.source_url || null,
+        source_name: r.source_name || seed?.source_name || null,
+        emoji: r.emoji || seed?.emoji || null,
       });
     }
     return [...byTitle.values()];
@@ -244,11 +286,25 @@ export default function CoupleMealPlanner() {
 
   const fridgeNames = useMemo(() => parseFridge(fridge), [fridge]);
   const selectedStore = stores.find((s) => s.id === selectedStoreId) ?? null;
+  // お店の価格水準（概算用）。手入力の実価格には掛からず、平均価格の補完分だけに効く
+  const priceLevel = storePriceLevel(selectedStore?.name);
   const perDayBudget = Math.floor(budget / Math.max(days, 1));
 
   const costOf = useCallback(
-    (recipe: Recipe) => recipeCost(recipe, storePrices, baseIngredients, fridgeNames),
-    [storePrices, baseIngredients, fridgeNames],
+    (recipe: Recipe) =>
+      recipeCost(recipe, storePrices, baseIngredients, fridgeNames, priceLevel.factor),
+    [storePrices, baseIngredients, fridgeNames, priceLevel.factor],
+  );
+
+  // 買い物リストの金額も、選択中のお店・現在の価格で計算し直して表示する
+  const shoppingPrice = useCallback(
+    (item: ShoppingItem) => {
+      const m = item.amount_text.match(/^([0-9]+(?:\.[0-9]+)?)(.+)$/);
+      if (!m) return item.estimated_price;
+      const info = resolvePrice(item.name, storePrices, baseIngredients, priceLevel.factor);
+      return itemCost({ name: item.name, amount: Number(m[1]), unit: m[2] }, info);
+    },
+    [storePrices, baseIngredients, priceLevel.factor],
   );
 
   const candidates = useMemo(() => {
@@ -289,7 +345,7 @@ export default function CoupleMealPlanner() {
     [allRecipes, favorites],
   );
   const draftTotal = draftPlan.reduce((s, r) => s + costOf(r).total, 0);
-  const shoppingTotal = shopping.reduce((s, i) => s + i.estimated_price, 0);
+  const shoppingTotal = shopping.reduce((s, i) => s + shoppingPrice(i), 0);
 
   // ---------- アクション ----------
   /** seedレシピをDBに登録して実IDを返す（お気に入り・献立保存用） */
@@ -536,7 +592,7 @@ export default function CoupleMealPlanner() {
     });
     const shopLines = shopping
       .filter((i) => !i.checked)
-      .map((i) => `□ ${i.name}（${i.amount_text} / 約${i.estimated_price}円）`);
+      .map((i) => `□ ${i.name}（${i.amount_text} / 約${shoppingPrice(i)}円）`);
     const text = [
       `🍚 献立プラン（${selectedStore?.name ?? "いつものスーパー"}）`,
       ...planLines,
@@ -843,16 +899,18 @@ export default function CoupleMealPlanner() {
         <div className="flex items-start gap-3">
           <div className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-2xl bg-gradient-to-br from-amber-100 to-rose-100 text-3xl">
             {recipe.emoji ?? "🍽️"}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={recipe.image_url || CATEGORY_IMAGES[recipe.category] || CATEGORY_IMAGES["リンク"]}
-              alt=""
-              loading="lazy"
-              className="absolute inset-0 h-full w-full object-cover"
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-            />
+            {recipe.image_url && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={recipe.image_url}
+                alt=""
+                loading="lazy"
+                className="absolute inset-0 h-full w-full object-cover"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+            )}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
@@ -893,7 +951,9 @@ export default function CoupleMealPlanner() {
               </p>
             )}
             <p className="text-[11px] text-stone-400">
-              {selectedStore?.name ?? "いつものスーパー"}の価格 ・ {formatDate(cost.latestUpdatedAt)}
+              {selectedStore?.name ?? "いつものスーパー"}の価格
+              {priceLevel.factor !== 1 ? `（${priceLevel.label}のお店として概算）` : ""} ・{" "}
+              {formatDate(cost.latestUpdatedAt)}
               {cost.estimated ? " ・ 一部は平均価格の概算" : ""}
             </p>
           </div>
@@ -1068,10 +1128,12 @@ export default function CoupleMealPlanner() {
                   <label className="block">
                     <span className="mb-1 block text-xs text-stone-500">予算（円）</span>
                     <input
-                      type="number"
-                      step={100}
-                      value={budget}
-                      onChange={(e) => setBudget(Number(e.target.value))}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      placeholder="3000"
+                      value={budgetText}
+                      onChange={(e) => setBudgetText(sanitizeDigits(e.target.value))}
                       className="w-full rounded-xl border border-stone-300 px-3 py-2 text-lg font-bold text-emerald-700"
                     />
                   </label>
@@ -1281,7 +1343,7 @@ export default function CoupleMealPlanner() {
                     未購入 約
                     {shopping
                       .filter((i) => !i.checked)
-                      .reduce((s, i) => s + i.estimated_price, 0)
+                      .reduce((s, i) => s + shoppingPrice(i), 0)
                       .toLocaleString()}
                     円
                   </p>
@@ -1337,7 +1399,7 @@ export default function CoupleMealPlanner() {
                             </span>
                           </span>
                           <span className="text-sm font-semibold text-stone-600">
-                            約{item.estimated_price}円
+                            約{shoppingPrice(item)}円
                           </span>
                         </button>
                       ))}
@@ -1359,8 +1421,9 @@ export default function CoupleMealPlanner() {
                   <MapPin className="h-4 w-4 text-emerald-600" /> 近くのスーパー
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-stone-500">
-                  位置情報から近くの店を最大6件出すよ。価格は店ごとにこのアプリへ登録してね
-                  （実店舗価格の自動配信はないので、店頭で直すのが確実だよ）。
+                  位置情報から近くの店を最大6件出すよ。お店を選ぶと、チェーンの価格水準
+                  （安め／標準／高め）で概算が変わるよ。実店舗の価格そのものではないので、
+                  店頭で見た価格は下で手入力してね（手入力した価格が優先されるよ）。
                 </p>
                 <button
                   onClick={findNearby}
@@ -1426,13 +1489,17 @@ export default function CoupleMealPlanner() {
               <section className="rounded-3xl border border-amber-100 bg-white p-4 shadow-sm">
                 <h2 className="font-bold text-stone-700">
                   {selectedStore?.name ?? "スーパー"}の価格
+                  <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                    {priceLevel.label}のお店（概算）
+                  </span>
                 </h2>
                 <p className="mt-1 text-xs text-stone-500">
                   価格をタップして直すと、その場で保存されるよ。「特売」をONにすると候補で優先されるよ。
+                  「概算」と付いた価格は平均価格をお店の水準で調整した目安だよ。
                 </p>
                 <div className="mt-2 divide-y">
                   {priceRows.map((ing) => {
-                    const info = resolvePrice(ing.name, storePrices, baseIngredients);
+                    const info = resolvePrice(ing.name, storePrices, baseIngredients, priceLevel.factor);
                     const row =
                       storePrices.find((p) => p.name === ing.name) ?? ing;
                     return (
@@ -1441,18 +1508,15 @@ export default function CoupleMealPlanner() {
                           <p className="truncate text-sm font-bold">{ing.name}</p>
                           <p className="text-[11px] text-stone-400">
                             {ing.category} / {ing.unit}あたり ・ {formatDate(info.updatedAt)}
-                            {info.estimated ? "（平均価格）" : ""}
+                            {info.estimated ? "（概算）" : ""}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <input
-                            type="number"
-                            defaultValue={row.normal_price}
-                            key={`${ing.name}-${row.normal_price}-${selectedStoreId}`}
-                            onBlur={(e) =>
-                              updatePrice(ing, { normal_price: Number(e.target.value) || row.normal_price })
-                            }
-                            className="w-16 rounded-lg border border-stone-300 px-2 py-1 text-right text-sm font-semibold"
+                          <PriceInput
+                            // 実価格があればその値、無ければお店の水準で調整した概算を表示
+                            value={info.estimated ? info.price : row.normal_price}
+                            key={`${ing.name}-${row.normal_price}-${selectedStoreId}-${priceLevel.factor}`}
+                            onCommit={(price) => updatePrice(ing, { normal_price: price })}
                           />
                           <span className="text-xs">円</span>
                           <button
