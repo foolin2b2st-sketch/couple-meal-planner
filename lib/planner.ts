@@ -81,13 +81,17 @@ export function resolvePrice(
 ): PriceInfo {
   const store = storePrices.find((i) => i.name === name);
   if (store) {
-    const price =
-      store.is_on_sale && store.sale_price != null ? store.sale_price : store.normal_price;
+    // 特売として扱うのは、店舗価格（ingredient_prices）に手入力で
+    // is_on_sale と実際の特売価格が登録されている場合だけ。
+    // 平均価格・店別係数の概算は特売にしない。
+    const isManualSale =
+      store.is_on_sale && store.sale_price != null && store.sale_price > 0;
+    const price = isManualSale ? (store.sale_price as number) : store.normal_price;
     return {
       price,
       unit: store.unit,
       category: store.category,
-      isSale: store.is_on_sale && store.sale_price != null,
+      isManualSale,
       estimated: false,
       updatedAt: store.updated_at ?? null,
     };
@@ -100,7 +104,7 @@ export function resolvePrice(
       price: Math.max(1, Math.round(avg.normal_price * priceFactor)),
       unit: avg.unit,
       category: avg.category,
-      isSale: false,
+      isManualSale: false,
       estimated: true,
       updatedAt: base?.updated_at ?? null,
     };
@@ -110,7 +114,7 @@ export function resolvePrice(
     price: Math.max(1, Math.round(150 * priceFactor)),
     unit: "1個",
     category: "その他",
-    isSale: false,
+    isManualSale: false,
     estimated: true,
     updatedAt: null,
   };
@@ -141,7 +145,7 @@ export function itemCost(item: RecipeItem, info: PriceInfo): number {
 export type CostBreakdown = {
   total: number;
   estimated: boolean;
-  saleCount: number;
+  manualSaleCount: number;
   latestUpdatedAt: string | null;
   lines: { item: RecipeItem; cost: number; info: PriceInfo }[];
 };
@@ -165,7 +169,7 @@ export function recipeCost(
   return {
     total: lines.reduce((s, l) => s + l.cost, 0),
     estimated: lines.some((l) => l.info.estimated),
-    saleCount: lines.filter((l) => l.info.isSale).length,
+    manualSaleCount: lines.filter((l) => l.info.isManualSale).length,
     latestUpdatedAt: updated.length ? updated[updated.length - 1] : null,
     lines,
   };

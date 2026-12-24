@@ -60,7 +60,7 @@ export type PriceInfo = {
   price: number;
   unit: string;
   category: string;
-  isSale: boolean;
+  isManualSale: boolean; // true = 店頭で見て手入力した特売価格（概算は含まない）
   estimated: boolean; // true = 店舗価格ではなく平均価格で補完
   updatedAt: string | null;
 };

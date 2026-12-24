@@ -321,7 +321,8 @@ export default function CoupleMealPlanner() {
       const aFav = favorites.includes(a.recipe.id) ? 0 : 1;
       const bFav = favorites.includes(b.recipe.id) ? 0 : 1;
       if (aFav !== bFav) return aFav - bFav;
-      if (b.cost.saleCount !== a.cost.saleCount) return b.cost.saleCount - a.cost.saleCount;
+      // 手入力で登録された特売が多い候補を優先（概算は特売に数えない）
+      if (b.cost.manualSaleCount !== a.cost.manualSaleCount) return b.cost.manualSaleCount - a.cost.manualSaleCount;
       // シャッフル時は疑似ランダムに並べ替える
       if (shuffleSeed > 0) {
         const ha = Math.sin(shuffleSeed * 997 + a.recipe.title.length * 31 + a.cost.total) ;
@@ -745,7 +746,7 @@ export default function CoupleMealPlanner() {
         saveDemo({ stores: storesNext, selectedStoreId: saved.id });
         setStores(storesNext);
         setSelectedStoreId(saved.id);
-        showToast(`${saved.name} の価格で計算するよ`);
+        showToast(`基準スーパーを${saved.name}にしたよ`);
         return;
       }
       if (!supabase) return;
@@ -770,7 +771,7 @@ export default function CoupleMealPlanner() {
         .upsert({ id: 1, supermarket_name: saved.name, selected_supermarket_id: saved.id });
       setSelectedStoreId(saved.id);
       await fetchAll();
-      showToast(`${saved.name} の価格で計算するよ`);
+      showToast(`基準スーパーを${saved.name}にしたよ`);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "店を選べなかったよ");
     }
@@ -778,9 +779,16 @@ export default function CoupleMealPlanner() {
 
   const updatePrice = async (ing: Ingredient, patch: Partial<Ingredient>) => {
     if (!selectedStoreId) return;
+    // 店舗価格が未登録の食材は、平均価格（シード/基準価格）の特売フラグや
+    // 特売価格を引き継がない。特売は手入力で明示されたときだけ付ける。
     const current =
       storePrices.find((p) => p.name === ing.name) ??
-      ({ ...ing, supermarket_id: selectedStoreId } as Ingredient);
+      ({
+        ...ing,
+        sale_price: null,
+        is_on_sale: false,
+        supermarket_id: selectedStoreId,
+      } as Ingredient);
     const next: Ingredient = {
       ...current,
       ...patch,
@@ -812,6 +820,48 @@ export default function CoupleMealPlanner() {
       },
       { onConflict: "supermarket_id,name" },
     );
+  };
+
+  /**
+   * 特売の手入力。平均価格から割引価格を自動で作ったりはしない。
+   * 店頭で見た実際の特売価格を入力したときだけ特売として登録する。
+   */
+  const toggleManualSale = (ing: Ingredient) => {
+    const manual = storePrices.find((p) => p.name === ing.name);
+    if (manual?.is_on_sale) {
+      updatePrice(ing, { is_on_sale: false, sale_price: null });
+      return;
+    }
+    let normalPrice = manual?.normal_price;
+    if (normalPrice == null) {
+      const normalInput = window.prompt(
+        `${ing.name}の通常価格を店頭で見た値段で入力してね（${ing.unit}あたり・円）`,
+      );
+      if (normalInput == null) return;
+      normalPrice = Number(normalInput.replace(/[^0-9]/g, ""));
+      if (!Number.isFinite(normalPrice) || normalPrice <= 0) {
+        showToast("通常価格を数字で入れてね");
+        return;
+      }
+    }
+    const saleInput = window.prompt(
+      `${ing.name}の特売価格を店頭で見た値段で入力してね（${ing.unit}あたり・円）`,
+    );
+    if (saleInput == null) return;
+    const salePrice = Number(saleInput.replace(/[^0-9]/g, ""));
+    if (!Number.isFinite(salePrice) || salePrice <= 0) {
+      showToast("特売価格を数字で入れてね");
+      return;
+    }
+    if (salePrice >= normalPrice) {
+      showToast("特売価格は通常価格より安い値段を入れてね");
+      return;
+    }
+    updatePrice(ing, {
+      normal_price: normalPrice,
+      sale_price: salePrice,
+      is_on_sale: true,
+    });
   };
 
   const priceRows = useMemo(() => {
@@ -939,9 +989,9 @@ export default function CoupleMealPlanner() {
                 >
                   {inBudget ? "1日予算内" : "1日予算オーバー"}
                 </span>
-                {cost.saleCount > 0 && (
+                {cost.manualSaleCount > 0 && (
                   <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-700">
-                    特売{cost.saleCount}品
+                    手入力の特売{cost.manualSaleCount}品
                   </span>
                 )}
               </p>
@@ -951,10 +1001,11 @@ export default function CoupleMealPlanner() {
               </p>
             )}
             <p className="text-[11px] text-stone-400">
-              {selectedStore?.name ?? "いつものスーパー"}の価格
-              {priceLevel.factor !== 1 ? `（${priceLevel.label}のお店として概算）` : ""} ・{" "}
+              {cost.estimated
+                ? `平均価格の概算（${selectedStore?.name ?? "いつものスーパー"}は${priceLevel.label}のお店として計算）`
+                : `${selectedStore?.name ?? "いつものスーパー"}で手入力した価格`}
+              {" ・ "}
               {formatDate(cost.latestUpdatedAt)}
-              {cost.estimated ? " ・ 一部は平均価格の概算" : ""}
             </p>
           </div>
         </div>
@@ -966,7 +1017,7 @@ export default function CoupleMealPlanner() {
                 <span>
                   {line.item.name} {line.item.amount}
                   {line.item.unit}
-                  {line.info.isSale && <span className="ml-1 text-xs font-bold text-amber-600">特売</span>}
+                  {line.info.isManualSale && <span className="ml-1 text-xs font-bold text-amber-600">手入力の特売</span>}
                   {line.info.estimated && <span className="ml-1 text-xs text-stone-400">概算</span>}
                 </span>
                 <span className="font-semibold">{line.cost}円</span>
@@ -1494,14 +1545,20 @@ export default function CoupleMealPlanner() {
                   </span>
                 </h2>
                 <p className="mt-1 text-xs text-stone-500">
-                  価格をタップして直すと、その場で保存されるよ。「特売」をONにすると候補で優先されるよ。
-                  「概算」と付いた価格は平均価格をお店の水準で調整した目安だよ。
+                  価格をタップして直すと、その場で保存されるよ。店頭で特売を見たら
+                  「特売を手入力」から実際の特売価格を入れてね。手入力した特売だけ候補で優先されるよ。
+                  「概算」と付いた価格は平均価格をお店の水準で調整した目安で、特売ではないよ。
                 </p>
                 <div className="mt-2 divide-y">
                   {priceRows.map((ing) => {
                     const info = resolvePrice(ing.name, storePrices, baseIngredients, priceLevel.factor);
-                    const row =
-                      storePrices.find((p) => p.name === ing.name) ?? ing;
+                    const manual = storePrices.find((p) => p.name === ing.name);
+                    const row = manual ?? ing;
+                    // 特売表示は手入力で登録された店舗価格だけ（平均価格側のフラグは無視）
+                    const isManualSale =
+                      !!manual?.is_on_sale &&
+                      manual.sale_price != null &&
+                      manual.sale_price > 0;
                     return (
                       <div key={ing.name} className="flex items-center justify-between gap-2 py-2.5">
                         <div className="min-w-0">
@@ -1520,18 +1577,14 @@ export default function CoupleMealPlanner() {
                           />
                           <span className="text-xs">円</span>
                           <button
-                            onClick={() =>
-                              updatePrice(ing, {
-                                is_on_sale: !row.is_on_sale,
-                                sale_price:
-                                  row.sale_price ?? Math.round(row.normal_price * 0.8),
-                              })
-                            }
+                            onClick={() => toggleManualSale(ing)}
                             className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
-                              row.is_on_sale ? "bg-amber-500 text-white" : "bg-stone-100 text-stone-500"
+                              isManualSale ? "bg-amber-500 text-white" : "bg-stone-100 text-stone-500"
                             }`}
                           >
-                            {row.is_on_sale ? `特売 ${row.sale_price}円` : "通常"}
+                            {isManualSale
+                              ? `手入力の特売 ${manual?.sale_price}円`
+                              : "特売を手入力"}
                           </button>
                         </div>
                       </div>

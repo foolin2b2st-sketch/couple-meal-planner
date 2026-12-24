@@ -12,7 +12,8 @@ const ing = (
   category,
   unit,
   normal_price,
-  sale_price: Math.round(normal_price * 0.8),
+  // 平均価格に特売価格は付けない（実店舗の特売ではないため）
+  sale_price: null,
   is_on_sale: false,
   updated_at: null,
 });
